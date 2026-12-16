@@ -29,7 +29,12 @@ The system shows three things working end to end:
 2. **Even if the same payment reaches the backend simultaneously through multiple bridge nodes, it settles exactly once.** (Idempotency via atomic compare-and-set on the ciphertext hash.)
 3. **A tampered or replayed packet is rejected** before it touches the ledger.
 
-You'll see all three in the dashboard.
+Around that core sits a production-style backend: JWT login with USER/ADMIN roles, UPI PIN
+verification with lockout, Redis-backed rate limiting, idempotency and caching, PostgreSQL
+with Flyway migrations, and a payment state machine. See [docs/security.md](docs/security.md)
+and [docs/indexing.md](docs/indexing.md).
+
+You'll see all of it in the dashboard.
 
 ---
 
@@ -38,7 +43,7 @@ You'll see all three in the dashboard.
 ### Prerequisites
 
 - **JDK 17 or newer** installed and on PATH (or `JAVA_HOME` set). Check with `java -version`.
-- **Docker Desktop** running (it hosts PostgreSQL). No Docker account needed.
+- **Docker Desktop** running (it hosts PostgreSQL and Redis). No Docker account needed.
 - No Maven install needed (the wrapper handles it).
 
 ### Start the database
@@ -47,7 +52,7 @@ You'll see all three in the dashboard.
 docker compose up -d
 ```
 
-This starts PostgreSQL 17 on **localhost:5434**. Data is kept in a Docker volume, so
+This starts PostgreSQL 17 on **localhost:5434** and Redis 7 on **localhost:6380**. Data is kept in Docker volumes, so
 balances and transactions survive restarts. On first start of the app, Flyway creates
 the tables and seeds four demo accounts.
 
@@ -80,7 +85,14 @@ Once you see `Started UpiMeshApplication in X.XXX seconds`, open:
 
 **http://localhost:8080**
 
-You'll get a dark dashboard with everything you need to drive the demo.
+You'll get a login screen. Click one of the demo logins to fill it in:
+
+| Login | Password | Role | UPI PIN |
+|---|---|---|---|
+| `alice`, `bob`, `carol`, `dave` | `demo1234` | USER: sends from their own account | `1234` |
+| `admin` | `admin1234` | ADMIN: sees everything, unlocks PINs, resets the mesh | — |
+
+Tip: open a second browser window (or a private window) to be logged in as two people at once.
 
 ### Stop the server
 
@@ -102,16 +114,16 @@ The dashboard has four buttons that walk through the full pipeline. The intended
 
 ### Step 1 — Compose a payment
 
-Choose sender, receiver, amount, PIN. Click **"📤 Inject into Mesh"**.
+Log in as a user. Choose the receiver, amount and your UPI PIN (`1234`). The sender is always you. Click **"📤 Inject into Mesh"**. Try a wrong PIN three times to see the account lock, then log in as `admin` to unlock it.
 
 **What actually happens on the backend:**
 - The server pretends to be the sender's phone.
 - It builds a `PaymentInstruction` with a unique nonce and current timestamp.
 - It encrypts that with the server's RSA public key (using hybrid encryption — see below).
 - It wraps the ciphertext in a `MeshPacket` with a TTL of 5.
-- It hands the packet to `phone-alice`, an offline virtual device.
+- It hands the packet to `phone-sender`, an offline virtual device.
 
-You'll see `phone-alice` now holds 1 packet.
+You'll see `phone-sender` now holds 1 packet.
 
 ### Step 2 — Run gossip rounds
 
@@ -290,23 +302,26 @@ See `BridgeIngestionService.java` for the freshness check.
 
 ```
 upi-offline-mesh/
-├── pom.xml                                  Maven build, Spring Boot 3.3, Java 17
+├── pom.xml                                  Maven build, Spring Boot 3.5, Java 17
 ├── mvnw, mvnw.cmd                           Maven wrapper (no install needed)
-├── docker-compose.yml                       PostgreSQL 17 (pgvector image) on port 5434
+├── docker-compose.yml                       PostgreSQL 17 (pgvector image) :5434, Redis 7 :6380
 ├── README.md                                this file
+├── docs/security.md                         Auth, roles, PIN, rate limiting, Redis, caching
 ├── docs/indexing.md                         Why each index exists + measured speed-ups
 ├── scripts/index-benchmark.sql              500k-row EXPLAIN ANALYZE benchmark (rolled back)
 └── src/main/
     ├── resources/
-    │   ├── application.properties           PostgreSQL connection, port 8080, TTLs, key dir
-    │   ├── db/migration/V1..V5__*.sql       Flyway migrations: tables, indexes, seed accounts
+    │   ├── application.properties           PostgreSQL, Redis, JWT, rate limits, TTLs, key dir
+    │   ├── db/migration/V1..V7__*.sql       Flyway migrations: tables, indexes, seed accounts, PINs, users
     │   └── templates/dashboard.html         The interactive demo UI
     └── java/com/demo/upimesh/
         ├── UpiMeshApplication.java          Spring Boot main class
         │
         ├── model/                           ── Domain layer
-        │   ├── Account.java                 JPA entity. @Version = optimistic lock
+        │   ├── Account.java                 JPA entity: balance, PIN hash + lockout. @Version = optimistic lock
+        │   ├── AccountView.java             API/cache shape of an account (never the PIN hash)
         │   ├── AccountRepository.java       Spring Data JPA
+        │   ├── AppUser.java                 Login: BCrypt password, role USER/ADMIN, own VPA
         │   ├── Transaction.java             One row per packet; transitionTo() enforces the state machine
         │   ├── TransactionStatus.java       States + allowed transitions
         │   ├── TransactionEvent.java        Append-only history of state changes
@@ -323,22 +338,40 @@ upi-offline-mesh/
         │   ├── DemoService.java             Simulates a sender phone (builds + encrypts packets)
         │   ├── VirtualDevice.java           One simulated phone in the mesh
         │   ├── MeshSimulatorService.java    Gossip protocol across virtual devices
-        │   ├── IdempotencyService.java      ConcurrentHashMap = JVM-local Redis SETNX
+        │   ├── IdempotencyService.java      Duplicate gate interface
+        │   ├── RedisIdempotencyService      SET NX EX in Redis (shared by all instances)
+        │   ├── InMemoryIdempotencyService   ConcurrentHashMap version for tests
+        │   ├── AccountService.java          Cached account reads, evict-after-commit, PIN unlock
         │   ├── LedgerService.java           Persists each state change in its own DB transaction
         │   ├── PaymentInstructionValidator  Rejects malformed decrypted input (bad VPAs, amounts)
-        │   ├── SettlementService.java       @Transactional business rules + debit/credit + SETTLED
+        │   ├── SettlementService.java       @Transactional PIN check + business rules + debit/credit
         │   └── BridgeIngestionService.java  THE pipeline: hash → claim → open → decrypt → validate → freshness → settle
         │
+        ├── security/                        ── Who are you, what may you do
+        │   ├── SecurityConfig.java          URL rules per role, JWT encode/decode, BCrypt
+        │   ├── JwtService.java              Issues signed access tokens
+        │   ├── TokenDenylist (+Redis/memory) Revoked tokens after logout
+        │   └── ratelimit/                   Token bucket: Redis Lua script + servlet filter
+        │
         ├── controller/                      ── HTTP layer
-        │   ├── ApiController.java           All REST endpoints
+        │   ├── AuthController.java          /api/auth/login, /api/auth/logout
+        │   ├── AccountController.java       /api/me, /api/directory, /api/accounts, PIN unlock
+        │   ├── TransactionController.java   /api/transactions (own vs all)
+        │   ├── MeshController.java          /api/demo/send and the mesh simulator
+        │   ├── BridgeController.java        /api/bridge/ingest, /api/server-key
+        │   ├── ApiExceptionHandler.java     Consistent JSON errors
         │   └── DashboardController.java     Serves the dashboard HTML at /
         │
         └── config/
-            └── AppConfig.java               @EnableScheduling for cache eviction
+            └── AppConfig.java               Scheduling, caching, Redis cache serialisation
 
 src/test/java/com/demo/upimesh/
-├── IdempotencyConcurrencyTest.java          The 3-bridges-at-once test + tamper test
+├── IdempotencyConcurrencyTest.java          3 bridges at once; same-sender concurrent payments; tamper
 ├── IngestionPipelineTest.java               Every outcome, replay after restart, retry after failure
+├── PinAndCacheTest.java                     PIN lockout + admin unlock; cache evicted after settlement
+├── RedisIntegrationTest.java                Real Redis via Testcontainers
+├── security/SecurityTest.java               Login, tokens, logout, every role rule
+├── security/RateLimitTest.java              4th login attempt in a minute gets 429
 ├── model/TransactionStatusTest.java         State machine unit tests
 └── crypto/ServerKeyHolderTest.java          Keys survive a restart
 ```
@@ -347,19 +380,30 @@ src/test/java/com/demo/upimesh/
 
 ## API reference
 
-| Method | Path | What it does |
-|---|---|---|
-| GET | `/` | Dashboard HTML |
-| GET | `/api/server-key` | Server's RSA public key (base64) |
-| GET | `/api/accounts` | All accounts and balances |
-| GET | `/api/transactions` | Last 20 transactions, each with its state history |
-| GET | `/api/transactions/{id}` | One transaction with its state history |
-| GET | `/api/mesh/state` | Current state of every virtual device |
-| POST | `/api/demo/send` | Simulate sender phone — encrypt + inject packet |
-| POST | `/api/mesh/gossip` | Run one round of gossip across the mesh |
-| POST | `/api/mesh/flush` | Bridges with internet upload to backend (parallel) |
-| POST | `/api/mesh/reset` | Clear mesh + idempotency cache |
-| POST | `/api/bridge/ingest` | **The production endpoint.** Real bridges POST here |
+All `/api/**` calls except login and the server key need `Authorization: Bearer <token>`.
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/` | anyone | Dashboard HTML |
+| POST | `/api/auth/login` | anyone (5/min per IP) | `{username, password}` → access token |
+| POST | `/api/auth/logout` | logged in | Revokes the current token |
+| GET | `/api/server-key` | anyone | Server's RSA public key + fingerprint |
+| GET | `/api/me` | logged in | Who am I + my account (cached) |
+| GET | `/api/directory` | logged in | Payees: VPA + name only |
+| GET | `/api/accounts` | ADMIN | All accounts and balances |
+| POST | `/api/admin/accounts/{vpa}/unlock-pin` | ADMIN | Clear a PIN lockout |
+| GET | `/api/transactions` | logged in | USER: own latest 20 · ADMIN: everyone's |
+| GET | `/api/transactions/{id}` | owner or ADMIN | One transaction with its state history (404 if not yours) |
+| GET | `/api/mesh/state` | logged in | Current state of every virtual device |
+| POST | `/api/demo/send` | USER (10/min) | Encrypt a payment from your own account + inject it |
+| POST | `/api/mesh/gossip` | logged in | Run one round of gossip across the mesh |
+| POST | `/api/mesh/flush` | logged in | Bridges with internet upload to backend (parallel) |
+| POST | `/api/mesh/reset` | ADMIN | Clear mesh + idempotency cache |
+| POST | `/api/bridge/ingest` | logged in (60/min) | **The production endpoint.** Real bridges POST here |
+
+Errors are JSON: `{"error": "forbidden", "message": "..."}`. Status codes: 400 invalid input,
+401 not logged in / token expired or revoked, 403 role not allowed, 404 not found or not yours,
+429 rate limited (with `Retry-After`).
 
 ### Request format for `/api/bridge/ingest`
 
@@ -406,7 +450,7 @@ Run all tests:
 mvnw.cmd test
 ```
 
-22 tests. Highlights:
+47 tests. The Redis test starts a real Redis in Docker via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Highlights:
 
 - **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, simultaneous delivery. Asserts exactly one `SETTLED`, two `DUPLICATE_DROPPED`, and that the sender's balance changed by exactly the amount once.
 - **`tamperedCiphertextIsRejected`** / **`tamperedPacketIsStoredAsFailed`** — flip a byte in the ciphertext; the result is `INVALID` and a `RECEIVED → FAILED` row with nothing from the packet stored.
@@ -416,6 +460,10 @@ mvnw.cmd test
 - **`stalePacketIsFailedAfterDecryption`**, **`malformedVpaIsFailedBeforeAnythingIsStored`**, **`unknownReceiverIsRejected`**, **`amountAboveUpiLimitIsRejected`**.
 - **`TransactionStatusTest`** — every allowed and forbidden state transition.
 - **`ServerKeyHolderTest`** — the keypair is identical after a restart.
+- **`concurrentPaymentsFromSameSenderAllSettle`** — optimistic-lock conflicts are retried on fresh data; no payment is lost.
+- **`SecurityTest`** — forged tokens, logout revocation, paying from someone else's account (403), probing others' transactions (404), admin-only endpoints.
+- **`wrongPinsLockTheAccountUntilAdminUnlocks`**, **`settlementEvictsCachedBalances`**, **`fourthLoginAttemptInAMinuteIsRateLimited`**.
+- **`RedisIntegrationTest`** — `SET NX EX` claims, 3 bridges at once through Redis, token bucket script, revoked-token TTL, cached JSON without the PIN hash.
 
 ---
 
@@ -426,14 +474,14 @@ This is a teaching demo. To make it production-grade you'd swap these things:
 | What's in the demo | What it would be in production |
 |---|---|
 | Single PostgreSQL container | Managed PostgreSQL with replicas and backups |
-| `ConcurrentHashMap` for idempotency | Redis with `SET NX EX` |
+| Single Redis instance | Redis with replication / Sentinel or a managed Redis |
 | RSA keypair in a local `./keys` folder | Private key in HSM (AWS KMS, HashiCorp Vault). Public key cached on devices. |
 | Server-side `DemoService.createPacket()` | Same code running on Android, in a Kotlin port |
 | Software-simulated mesh (`MeshSimulatorService`) | Real BLE GATT or Wi-Fi Direct between phones |
 | One settlement service that owns the ledger | Integration with NPCI / a real bank core |
-| No auth on `/api/bridge/ingest` | Mutual TLS or signed bridge-node certificates |
-| Demo accounts seeded by a Flyway migration | Real KYC'd users, real VPAs, real PIN verification against the bank |
-| No rate limiting | Per-bridge-node rate limit, per-sender velocity check |
+| Bridges authenticate with a user JWT | Device attestation + signed bridge-node certificates |
+| Demo accounts, logins and PINs seeded by Flyway | Real KYC'd users; PIN verified by the issuing bank, not by us |
+| Per-user / per-IP token-bucket rate limits | Plus per-sender velocity checks and fraud scoring |
 | Logs to console | Structured logs to a SIEM, alerts on `INVALID` spikes |
 
 The cryptography and idempotency code is essentially production-shaped. The infrastructure around it is what changes.
@@ -459,7 +507,11 @@ For a college / portfolio project: name the concept honestly as **"mesh-routed d
 
 **Port 8080 already in use** — Change `server.port` in `application.properties`.
 
-**`Connection to localhost:5434 refused`** — PostgreSQL isn't running. Start Docker Desktop, then `docker compose up -d`.
+**`Connection to localhost:5434 refused`** / **`Unable to connect to Redis`** — the containers aren't running. Start Docker Desktop, then `docker compose up -d`.
+
+**Login says "Too many requests"** — the login limit is 5 attempts per minute per IP. Wait a minute.
+
+**Dashboard keeps returning to the login screen** — your token expired (60 minutes) or the server's `JWT_SECRET` changed. Log in again.
 
 **Port 5434 already in use** — Change the left side of `"127.0.0.1:5434:5432"` in `docker-compose.yml`, and set `DB_URL=jdbc:postgresql://localhost:<port>/upimesh` before starting the app.
 
