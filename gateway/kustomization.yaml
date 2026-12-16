@@ -1,0 +1,8 @@
+# The gateway's nginx config as a Kubernetes ConfigMap (used by k8s/kustomization.yaml).
+# Docker Compose mounts the same file directly.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: gateway-nginx
+    files:
+      - nginx.conf.template

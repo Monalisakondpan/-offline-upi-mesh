@@ -35,9 +35,13 @@ Around that core sits a production-style backend: JWT login with USER/ADMIN role
 verification with lockout, Redis-backed rate limiting, idempotency and caching, PostgreSQL
 with Flyway migrations, and a payment state machine. Uploads are accepted in milliseconds and
 settled in the background from a RabbitMQ queue (transactional outbox, dead-letter queue,
-ShedLock-guarded jobs, ledger reconciliation), with results pushed live over WebSocket. It ships
-as a Docker image through a GitHub Actions pipeline, is monitored with Prometheus and Grafana,
-and is load-tested with k6 at 200 encrypted payments/s. See [docs/security.md](docs/security.md),
+ShedLock-guarded jobs, ledger reconciliation), with results pushed live over WebSocket. It runs as
+**four microservices behind an NGINX API gateway** (payment-service, settlement-worker,
+mesh-simulator, notification-service), on Docker Compose or **Kubernetes** with autoscaling.
+It ships through a GitHub Actions pipeline that also deploys it to a throwaway Kubernetes
+cluster, is monitored with Prometheus and Grafana, and is load-tested with k6.
+**Start with [docs/system-design.md](docs/system-design.md)**, then
+[docs/kubernetes.md](docs/kubernetes.md), [docs/security.md](docs/security.md),
 [docs/queues-and-jobs.md](docs/queues-and-jobs.md),
 [docs/indexing.md](docs/indexing.md), [docs/monitoring.md](docs/monitoring.md),
 [docs/ci-cd.md](docs/ci-cd.md) and [docs/load-testing.md](docs/load-testing.md).
@@ -60,17 +64,29 @@ You'll see all of it in the dashboard.
 docker compose --profile app --profile monitoring up -d --build
 ```
 
-Builds the app image and starts the app, PostgreSQL, Redis, RabbitMQ, Prometheus and Grafana.
+Builds the three service images and starts the gateway, 2× payment-service, a settlement
+worker, mesh-simulator, 2× notification-service, PostgreSQL, Redis, RabbitMQ, Prometheus and Grafana.
 
 | Service | URL |
 |---|---|
-| Dashboard | http://localhost:8080 |
+| Dashboard (through the gateway) | http://localhost:8080 |
 | RabbitMQ management | http://localhost:15673 (`upimesh`/`upimesh`) |
 | Grafana (live metrics) | http://localhost:3001 (view without login; `admin`/`admin` to edit) |
 | Prometheus (metrics, alerts) | http://localhost:9091 |
 
 If port 8080 is taken, set another one: `APP_PORT=8088` (PowerShell: `$env:APP_PORT=8088` before the command).
+Scale a part: `docker compose --profile app up -d --scale payment-service=3 --scale settlement-worker=2`.
 Stop with `docker compose --profile app --profile monitoring down`. See [docs/monitoring.md](docs/monitoring.md).
+
+### Option C: Kubernetes (Docker Desktop's cluster)
+
+Enable Kubernetes in Docker Desktop (Settings → Kubernetes), then from Git Bash:
+
+```bash
+./k8s/deploy.sh          # build images, metrics-server, secrets, apply, wait
+```
+
+Open http://localhost:8090. Autoscaling, probes, and why each piece is there: [docs/kubernetes.md](docs/kubernetes.md).
 
 ### Option B: app from source, databases in Docker
 
@@ -132,7 +148,8 @@ Tip: open a second browser window (or a private window) to be logged in as two p
 mvnw.cmd verify
 ```
 
-Runs all tests and the coverage gate (JaCoCo, at least 70% of lines; currently ~91%). Most tests use H2 in PostgreSQL mode with the same Flyway migrations. With Docker running, Testcontainers also starts a **real PostgreSQL 17 and Redis 7** for the integration tests. The report is at `target/site/jacoco/index.html`.
+Runs payment-service's tests and the coverage gate (JaCoCo, at least 70% of lines). The other
+services: `mvnw.cmd -f services/mesh-simulator/pom.xml verify` and the same for `services/notification-service`. Most tests use H2 in PostgreSQL mode with the same Flyway migrations. With Docker running, Testcontainers also starts a **real PostgreSQL 17 and Redis 7** for the integration tests. The report is at `target/site/jacoco/index.html`.
 
 ---
 
@@ -199,6 +216,19 @@ This test creates one packet, fires 3 threads at `BridgeIngestionService.ingest(
 
 ## Architecture
 
+**Services** (full design, trade-offs and failure modes: [docs/system-design.md](docs/system-design.md)):
+
+```
+browser ─► gateway (NGINX) ─┬─ /api/mesh, /api/demo ─► mesh-simulator ×1 ─┐ uploads go back
+                            │                                              │ through the gateway
+                            ├─ /ws ──────────────────► notification-service ×2 ◄── RabbitMQ upi.events
+                            └─ everything else ──────► payment-service ×2..4 ──► RabbitMQ queue ──► settlement-worker ×1..4
+                                                         PostgreSQL · Redis
+```
+
+**Inside payment-service**, what happens to one uploaded packet (queue mode splits it:
+steps 1–3 answer the bridge with 202 ACCEPTED, the worker runs 4–7):
+
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                         SENDER PHONE (offline)                          │
@@ -215,7 +245,7 @@ This test creates one packet, fires 3 threads at `BridgeIngestionService.ingest(
                                                    │
                                                    ▼ HTTPS POST
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                     SPRING BOOT BACKEND (this project)                  │
+│            payment-service + settlement-worker (this project)           │
 │                                                                         │
 │  /api/bridge/ingest                                                     │
 │       │                                                                 │
@@ -241,7 +271,7 @@ This test creates one packet, fires 3 threads at `BridgeIngestionService.ingest(
 │       ▼                                                                 │
 │  [7] SettlementService.settle()            business rule ──▶ REJECTED   │
 │       @Transactional: debit sender, credit receiver, ──▶ SETTLED        │
-│       @Version on Account + Transaction = optimistic locking            │
+│       both account rows locked in a fixed order: no deadlocks           │
 └────────────────────────────────────┬────────────────────────────────────┘
                                      ▼
                     PostgreSQL (schema managed by Flyway)
@@ -330,106 +360,55 @@ See `BridgeIngestionService.java` for the freshness check.
 
 ```
 offline-upi-mesh/
-├── pom.xml                                  Maven build, Spring Boot 3.5, Java 21, JaCoCo gate
-├── mvnw, mvnw.cmd                           Maven wrapper (no install needed)
-├── Dockerfile                               Multi-stage, layered, non-root image with healthcheck
-├── docker-compose.yml                       PostgreSQL 17 :5434, Redis 7 :6380; profiles: app, monitoring
-├── .github/workflows/ci.yml                 CI/CD: test → image (ghcr.io, Trivy) → smoke + k6
+├── pom.xml, src/                            payment-service (+ settlement-worker role): Spring Boot 3.5, Java 21
+├── services/mesh-simulator/                 the simulated phones (own pom, own tests)
+├── services/notification-service/           WebSocket live updates (own pom, own tests)
+├── gateway/nginx.conf.template              API gateway: routing, load balancing, rate limits, request ids
+├── Dockerfile                               One multi-stage, non-root image recipe for every service
+├── docker-compose.yml                       Full stack; profiles: app, monitoring
+├── k8s/                                     Kubernetes: kustomize manifests, HPAs, PDBs, deploy.sh
+├── .github/workflows/ci.yml                 CI/CD: test ×3 → images ×3 (ghcr, Trivy) → compose smoke + k6 → kind deploy
 ├── .github/dependabot.yml                   Weekly dependency update PRs
-├── monitoring/prometheus/                   Scrape config + 7 alert rules
+├── monitoring/prometheus/                   Scrape config (DNS discovery of every replica) + 12 alert rules
 ├── monitoring/grafana/                      Provisioned data source + "UPI Offline Mesh" dashboard
 ├── loadtest/payments.js                     k6: phones encrypt payments, bridges upload them
-├── README.md                                this file
+├── docs/system-design.md                    Architecture, service boundaries, scaling, failure modes
+├── docs/kubernetes.md                       Deploying, probes, autoscaling, secrets
 ├── docs/security.md                         Auth, roles, PIN, rate limiting, Redis, caching
+├── docs/queues-and-jobs.md                  RabbitMQ, outbox, dead letters, ShedLock jobs, WebSocket
 ├── docs/indexing.md                         Why each index exists + measured speed-ups
 ├── docs/monitoring.md                       Metrics, dashboard, alerts, health checks, JSON logs
 ├── docs/ci-cd.md                            Pipeline stages, image design, supply chain
-├── docs/load-testing.md                     Results, and the two bugs the load test found
-├── docs/queues-and-jobs.md                  RabbitMQ, outbox, dead letters, ShedLock jobs, WebSocket
-├── scripts/index-benchmark.sql              500k-row EXPLAIN ANALYZE benchmark (rolled back)
-├── scripts/gen-grafana-dashboard.py         Generates the Grafana dashboard JSON
+├── docs/load-testing.md                     Results, and the bugs the load tests found
+├── scripts/                                 Index benchmark SQL, Grafana dashboard generator
 └── src/main/
     ├── resources/
-    │   ├── application.properties           PostgreSQL, Redis, JWT, rate limits, TTLs, key dir
-    │   ├── db/migration/V1..V7__*.sql       Flyway migrations: tables, indexes, seed accounts, PINs, users
-    │   └── templates/dashboard.html         The interactive demo UI
+    │   ├── application.properties           PostgreSQL, Redis, RabbitMQ, JWT, rate limits, role, jobs
+    │   ├── db/migration/V1..V8__*.sql       Flyway migrations: tables, indexes, seed data, outbox, shedlock
+    │   └── templates/dashboard.html         The interactive demo UI (served by payment-service)
     └── java/com/demo/upimesh/
-        ├── UpiMeshApplication.java          Spring Boot main class
-        │
-        ├── model/                           ── Domain layer
-        │   ├── Account.java                 JPA entity: balance, PIN hash + lockout. @Version = optimistic lock
-        │   ├── AccountView.java             API/cache shape of an account (never the PIN hash)
-        │   ├── AccountRepository.java       Spring Data JPA
-        │   ├── AppUser.java                 Login: BCrypt password, role USER/ADMIN, own VPA
-        │   ├── Transaction.java             One row per packet; transitionTo() enforces the state machine
-        │   ├── TransactionStatus.java       States + allowed transitions
-        │   ├── TransactionEvent.java        Append-only history of state changes
-        │   ├── TransactionView.java         API response shape (record)
-        │   ├── TransactionRepository.java   Spring Data JPA
-        │   ├── MeshPacket.java              Wire format. Outer fields readable, ciphertext opaque
-        │   └── PaymentInstruction.java      Decrypted payload (sender/receiver/amount/nonce/time)
-        │
-        ├── crypto/                          ── Cryptography layer
-        │   ├── ServerKeyHolder.java         RSA-2048 keypair: generated once, saved to ./keys, reloaded
-        │   └── HybridCryptoService.java     RSA-OAEP + AES-256-GCM encrypt/decrypt + ciphertext hash
-        │
-        ├── service/                         ── Business logic
-        │   ├── DemoService.java             Simulates a sender phone (builds + encrypts packets)
-        │   ├── VirtualDevice.java           One simulated phone in the mesh
-        │   ├── MeshSimulatorService.java    Gossip protocol across virtual devices
-        │   ├── IdempotencyService.java      Duplicate gate interface
-        │   ├── RedisIdempotencyService      SET NX EX in Redis (shared by all instances)
-        │   ├── InMemoryIdempotencyService   ConcurrentHashMap version for tests
-        │   ├── AccountService.java          Cached account reads, evict-after-commit, PIN unlock
-        │   ├── LedgerService.java           Persists each state change in its own DB transaction
-        │   ├── PaymentInstructionValidator  Rejects malformed decrypted input (bad VPAs, amounts)
-        │   ├── SettlementService.java       PIN check, then row locks (fixed order) + rules + debit/credit
-        │   └── BridgeIngestionService.java  THE pipeline: hash → claim → open → decrypt → validate → freshness → settle
-        │
-        ├── security/                        ── Who are you, what may you do
-        │   ├── SecurityConfig.java          URL rules per role, JWT encode/decode, BCrypt
-        │   ├── JwtService.java              Issues signed access tokens
-        │   ├── TokenDenylist (+Redis/memory) Revoked tokens after logout
-        │   └── ratelimit/                   Token bucket: Redis Lua script + servlet filter
-        │
-        ├── controller/                      ── HTTP layer
-        │   ├── AuthController.java          /api/auth/login, /api/auth/logout
-        │   ├── AccountController.java       /api/me, /api/directory, /api/accounts, PIN unlock
-        │   ├── TransactionController.java   /api/transactions (own vs all)
-        │   ├── MeshController.java          /api/demo/send and the mesh simulator
-        │   ├── BridgeController.java        /api/bridge/ingest, /api/server-key
-        │   ├── ApiExceptionHandler.java     Consistent JSON errors
-        │   └── DashboardController.java     Serves the dashboard HTML at /
-        │
-        ├── queue/                           ── RabbitMQ
-        │   ├── QueueConfig.java             Exchanges, quorum queue, dead-letter queue, events fanout
-        │   ├── SettlementPublisher.java     Publish with publisher confirms, mark outbox row
-        │   └── SettlementWorker.java        @RabbitListener: settle accepted payments
-        ├── jobs/                            ── Background jobs (ShedLock: one instance at a time)
-        │   ├── OutboxRelayJob.java          Relay unpublished, rescue stuck, clean finished
-        │   └── ReconciliationService.java   balance == opening + received − sent, every 5 min
-        ├── events/                          ── PaymentEvent → RabbitMQ fanout → WebSocket
-        ├── websocket/                       ── STOMP endpoint /ws + JWT check on CONNECT/SUBSCRIBE
-        ├── observability/
-        │   └── PaymentMetrics.java          Business metrics for Prometheus (outcomes, ₹, latency, 429s)
-        │
-        └── config/
-            └── AppConfig.java               Scheduling, caching, Redis cache serialisation
+        ├── model/                           Entities, repositories, the payment state machine
+        ├── crypto/                          RSA keypair (shared by all replicas) + hybrid decrypt
+        ├── service/                         The ingestion pipeline, settlement, idempotency, accounts
+        ├── security/                        JWT issuing/checking, roles, BCrypt, Redis rate limiter
+        ├── controller/                      Auth, accounts, transactions, bridge upload, admin operations
+        ├── queue/                           RabbitMQ topology, publisher (confirms), SettlementWorker
+        ├── jobs/                            Outbox relay/rescue/cleanup, reconciliation, abandoned-payment sweeper
+        ├── events/                          PaymentEvent → RabbitMQ fanout (for notification-service)
+        ├── observability/                   Business metrics for Prometheus
+        └── config/                          Scheduling, caching, X-Served-By / X-Request-ID filter
 
-src/test/java/com/demo/upimesh/
-├── IdempotencyConcurrencyTest.java          3 bridges at once; same-sender concurrent payments; tamper
-├── IngestionPipelineTest.java               Every outcome, replay after restart, retry after failure
-├── PinAndCacheTest.java                     PIN lockout + admin unlock; cache evicted after settlement
-├── RedisIntegrationTest.java                Real Redis via Testcontainers
-├── PostgresIntegrationTest.java             Real PostgreSQL 17: migrations, indexes, hot-account concurrency
-├── RabbitIntegrationTest.java               Real RabbitMQ 4: async settle, DLQ, outbox relay
-├── WebSocketTest.java                       Who gets which live event; auth on CONNECT/SUBSCRIBE
-├── jobs/ReconciliationTest.java             Ledger vs balances
-├── MetricsTest.java                         Counters move; /actuator/prometheus exports them
-├── security/SecurityTest.java               Login, tokens, logout, every role rule
-├── security/RateLimitTest.java              4th login attempt in a minute gets 429
-├── model/TransactionStatusTest.java         State machine unit tests
-└── crypto/ServerKeyHolderTest.java          Keys survive a restart
+services/mesh-simulator/src/main/java/com/demo/upimesh/mesh/
+├── phone/                                   PhoneCrypto (RSA-OAEP + AES-GCM), MeshPacket, PaymentInstruction
+├── sim/                                     The 5 virtual phones and the gossip protocol
+├── bank/BankClient.java                     The bank's public HTTP API: server key, upload, admin reset
+├── web/                                     /api/demo/send, /api/mesh/{state,gossip,flush,reset}
+└── security/                                Verifies payment-service's JWTs + Redis revocation
+
+services/notification-service/src/main/java/com/demo/upimesh/notify/
+├── LiveNotifier.java                        RabbitMQ listener → STOMP /user/queue/payments, /topic/ledger
+├── StompAuthInterceptor.java                JWT on CONNECT; who may SUBSCRIBE to what
+└── RabbitConfig.java, WebSocketConfig.java  One queue per replica on the upi.events fanout; /ws endpoint
 ```
 
 ---
@@ -450,15 +429,20 @@ All `/api/**` calls except login and the server key need `Authorization: Bearer 
 | POST | `/api/admin/accounts/{vpa}/unlock-pin` | ADMIN | Clear a PIN lockout |
 | GET | `/api/transactions` | logged in | USER: own latest 20 · ADMIN: everyone's |
 | GET | `/api/transactions/{id}` | owner or ADMIN | One transaction with its state history (404 if not yours) |
-| GET | `/api/mesh/state` | logged in | Current state of every virtual device |
-| POST | `/api/demo/send` | USER (10/min) | Encrypt a payment from your own account + inject it |
-| POST | `/api/mesh/gossip` | logged in | Run one round of gossip across the mesh |
-| POST | `/api/mesh/flush` | logged in | Bridges with internet upload to backend (parallel) |
-| POST | `/api/mesh/reset` | ADMIN | Clear mesh + idempotency cache |
+| GET | `/api/mesh/state` | logged in | *mesh-simulator:* every virtual phone, and payments not yet at the bank |
+| POST | `/api/demo/send` | USER (30/min per IP at the gateway) | *mesh-simulator:* encrypt a payment from your own account and put it on your phone |
+| POST | `/api/mesh/gossip` | logged in | *mesh-simulator:* one round of gossip |
+| POST | `/api/mesh/flush` | logged in | *mesh-simulator:* bridges upload to `/api/bridge/ingest`, in parallel, with your token |
+| POST | `/api/mesh/reset` | ADMIN | *mesh-simulator:* empty the phones and clear the bank's duplicate cache |
 | POST | `/api/bridge/ingest` | logged in (60/min) | **The production endpoint.** Real bridges POST here (202 when queued) |
 | GET | `/api/admin/pipeline` | ADMIN | Queue depth, workers, dead letters, outbox backlog |
+| GET | `/api/admin/stats` | ADMIN | Payments per state, from the database (same answer from any replica) |
+| GET/POST | `/api/admin/idempotency`, `/api/admin/idempotency/clear` | ADMIN | Duplicate-check cache size / clear it |
 | POST | `/api/admin/reconcile` | ADMIN | Run the ledger reconciliation now |
-| WS | `/ws` (STOMP) | JWT in `CONNECT` | Live events: `/user/queue/payments` (own), `/topic/ledger` (ADMIN) |
+| WS | `/ws` (STOMP) | JWT in `CONNECT` | *notification-service:* `/user/queue/payments` (own), `/topic/ledger` (ADMIN) |
+
+The gateway routes each path to its service; the browser sees one origin. Every
+payment-service response carries `X-Served-By` (which replica) and `X-Request-ID`.
 
 Errors are JSON: `{"error": "forbidden", "message": "..."}`. Status codes: 400 invalid input,
 401 not logged in / token expired or revoked, 403 role not allowed, 404 not found or not yours,
@@ -510,7 +494,7 @@ Run all tests:
 mvnw.cmd test
 ```
 
-65 tests, plus a k6 load test ([docs/load-testing.md](docs/load-testing.md)). `PostgresIntegrationTest`, `RedisIntegrationTest` and `RabbitIntegrationTest` run against real PostgreSQL 17, Redis 7 and RabbitMQ 4 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
+83 tests across the three services (payment-service 62, mesh-simulator 16, notification-service 5), plus a k6 load test ([docs/load-testing.md](docs/load-testing.md)) and a Kubernetes deploy in CI. `PostgresIntegrationTest`, `RedisIntegrationTest` and `RabbitIntegrationTest` run against real PostgreSQL 17, Redis 7 and RabbitMQ 4 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
 
 - **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, simultaneous delivery. Asserts exactly one `SETTLED`, two `DUPLICATE_DROPPED`, and that the sender's balance changed by exactly the amount once.
 - **`tamperedCiphertextIsRejected`** / **`tamperedPacketIsStoredAsFailed`** — flip a byte in the ciphertext; the result is `INVALID` and a `RECEIVED → FAILED` row with nothing from the packet stored.
@@ -524,7 +508,11 @@ mvnw.cmd test
 - **`hotAccountsUnderConcurrencyAllSettleWithoutDeadlock`** — 40 simultaneous payments among 4 accounts in both directions on real PostgreSQL: all settle, no deadlock, total money unchanged. Written after the load test exposed lost payments under optimistic locking.
 - **`MetricsTest`** — payment outcomes move the Prometheus counters, and `/actuator/prometheus` exports them.
 - **`RabbitIntegrationTest`** — accepted then settled by a worker; tampered packet fails in the background; 30-payment burst; poison message → dead-letter queue; the outbox relay publishes what the immediate publish missed.
-- **`WebSocketTest`** — sender, receiver and admin get the live event, an unrelated user does not; no token → refused; a user cannot subscribe to the admin feed.
+- **`WebSocketTest`** (notification-service) — sender, receiver and admin get the live event, an unrelated user does not; no token or a revoked one → refused; a user cannot subscribe to the admin feed.
+- **`RabbitEventsIntegrationTest`** (notification-service) — a message exactly as payment-service publishes it, on a real RabbitMQ, reaches the receiver's browser: the contract between the two services.
+- **`PhoneCryptoTest`** (mesh-simulator) — packets the phone encrypts decrypt with payment-service's exact steps and field names: the other contract.
+- **`MeshControllerTest`**, **`BankClientTest`** (mesh-simulator) — inject → gossip → upload with the user's token forwarded; TTL stops gossip; bank down → 502; 429/401 from the bank reported per packet.
+- **`AbandonedPaymentSweeperTest`** — a payment stuck unfinished with nothing to retry it is closed as FAILED, once.
 - **`ReconciliationTest`** — balances agree with the ledger; money added outside the ledger is detected.
 - **`SecurityTest`** — forged tokens, logout revocation, paying from someone else's account (403), probing others' transactions (404), admin-only endpoints.
 - **`wrongPinsLockTheAccountUntilAdminUnlocks`**, **`settlementEvictsCachedBalances`**, **`fourthLoginAttemptInAMinuteIsRateLimited`**.
@@ -570,7 +558,9 @@ For a college / portfolio project: name the concept honestly as **"mesh-routed d
 
 **`java: command not found`** — Install JDK 21. On Windows, `winget install EclipseAdoptium.Temurin.21.JDK` or download from adoptium.net.
 
-**Port 8080 already in use** — Change `server.port` in `application.properties`.
+**Port 8080 already in use** — Docker: start with `APP_PORT=8088`. From source: change `server.port` in `application.properties`.
+
+**Live updates don't arrive, but payments settle** — check `docker compose --profile app ps notification-service`; the dashboard still refreshes every 5 s without it.
 
 **`Connection to localhost:5434 refused`** / **`Unable to connect to Redis`** — the containers aren't running. Start Docker Desktop, then `docker compose up -d`.
 

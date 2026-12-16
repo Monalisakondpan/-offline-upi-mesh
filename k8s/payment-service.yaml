@@ -1,0 +1,126 @@
+# payment-service, API role: login, accounts, bridge uploads, admin.
+# Stateless (state is in Postgres/Redis/RabbitMQ), so any replica can serve any request.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-service
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }   # zero-downtime deploys
+  selector:
+    matchLabels: { app: payment-service }
+  template:
+    metadata:
+      labels: { app: payment-service }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9081"
+        prometheus.io/path: /actuator/prometheus
+    spec:
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true          # the image runs as uid 10001
+        fsGroup: 10001              # mounted Secrets are readable by the app's group
+        seccompProfile: { type: RuntimeDefault }
+      # Spread replicas over nodes when there are several (one node on Docker Desktop).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: payment-service } }
+      containers:
+        - name: payment-service
+          image: upimesh/payment-service
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: app-config }
+          env:
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: JWT_SECRET } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: DB_PASSWORD } }
+            - name: RABBITMQ_PASSWORD
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: RABBITMQ_PASSWORD } }
+            - { name: WORKER_ENABLED, value: "false" }   # API role
+          ports:
+            - { containerPort: 8080, name: http }
+            - { containerPort: 9081, name: management }
+          # JVM start-up is slow on a small CPU limit: liveness only starts once
+          # the startup probe has passed (up to 3 minutes).
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: management }
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: management }
+            periodSeconds: 10
+            failureThreshold: 3
+          # Not ready = taken out of the Service (no traffic) until the database,
+          # Redis and RabbitMQ it needs are reachable again.
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: management }
+            periodSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            # Give the Service/gateway a moment to stop sending traffic before
+            # Spring's graceful shutdown starts.
+            preStop: { sleep: { seconds: 5 } }
+          resources:
+            requests: { cpu: 250m, memory: 640Mi }
+            limits: { cpu: "1", memory: 640Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: bank-keys, mountPath: /app/keys, readOnly: true }
+      volumes:
+        # The bank's RSA keypair, identical in every replica (k8s/deploy.sh creates it)
+        - name: bank-keys
+          secret:
+            secretName: bank-keys
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-service
+spec:
+  selector: { app: payment-service }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+    - { name: management, port: 9081, targetPort: management }
+---
+# Voluntary disruptions (node drain, cluster upgrade) never take all replicas at once.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: payment-service
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: payment-service }
+---
+# More API replicas when request handling (JWT checks, packet hashing, JSON) gets busy.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: payment-service
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: payment-service }
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }   # % of the CPU request
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 2, periodSeconds: 30 }]
+    scaleDown:
+      stabilizationWindowSeconds: 120     # do not flap when a burst ends
+      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]

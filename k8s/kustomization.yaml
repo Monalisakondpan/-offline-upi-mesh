@@ -1,0 +1,43 @@
+# Everything for Kubernetes, applied with one command:
+#
+#   ./k8s/deploy.sh            (builds images, creates secrets, applies this, waits)
+#   kubectl apply -k k8s       (this file alone, once secrets exist)
+#
+# Layout of the namespace "upimesh":
+#
+#   gateway (NGINX, LoadBalancer :8090) ─┬─► payment-service   ×2..4  (HPA on CPU)
+#                                        ├─► mesh-simulator    ×1
+#                                        └─► notification-service ×2
+#   settlement-worker ×1..4 (HPA on CPU) ◄── RabbitMQ ◄── payment-service
+#   postgres (StatefulSet + volume) · redis · rabbitmq (StatefulSet + volume)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: upimesh
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: upi-offline-mesh
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - config.yaml
+  - postgres.yaml
+  - redis.yaml
+  - rabbitmq.yaml
+  - payment-service.yaml
+  - settlement-worker.yaml
+  - mesh-simulator.yaml
+  - notification-service.yaml
+  - gateway.yaml
+  - ../gateway          # ConfigMap gateway-nginx from gateway/nginx.conf.template
+
+# Images built locally (deploy.sh). To run the images CI publishes instead:
+#   kustomize edit set image upimesh/payment-service=ghcr.io/<owner>/offline-upi-mesh:<tag>
+images:
+  - name: upimesh/payment-service
+    newTag: local
+  - name: upimesh/mesh-simulator
+    newTag: local
+  - name: upimesh/notification-service
+    newTag: local

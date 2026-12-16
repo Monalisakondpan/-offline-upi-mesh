@@ -3,7 +3,7 @@
 version: 2
 updates:
   - package-ecosystem: maven
-    directory: /
+    directories: [/, /services/mesh-simulator, /services/notification-service]
     schedule: { interval: weekly }
     groups:
       spring:
@@ -16,6 +16,9 @@ updates:
     schedule: { interval: weekly }
   - package-ecosystem: docker-compose
     directory: /
+    schedule: { interval: monthly }
+  - package-ecosystem: kubernetes          # image tags in k8s/*.yaml
+    directory: /k8s
     schedule: { interval: monthly }
   - package-ecosystem: github-actions
     directory: /

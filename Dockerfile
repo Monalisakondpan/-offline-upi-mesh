@@ -24,7 +24,9 @@ RUN --mount=type=cache,target=/root/.m2 \
 # --------------------------------------------------------------- 2. runtime
 FROM eclipse-temurin:21-jre-alpine
 
-RUN addgroup -S app && adduser -S app -G app \
+# Fixed numeric ids: Kubernetes can then check "not root" (runAsNonRoot) and
+# give this group read access to mounted Secrets (fsGroup: 10001).
+RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app \
  && mkdir -p /app/keys && chown app:app /app/keys
 WORKDIR /app
 
@@ -35,7 +37,7 @@ COPY --from=build /build/extracted/spring-boot-loader/ ./
 COPY --from=build /build/extracted/snapshot-dependencies/ ./
 COPY --from=build /build/extracted/application/ ./
 
-USER app
+USER 10001:10001
 
 # Size the heap from the container's memory limit; exit (and get restarted)
 # instead of limping on after running out of memory.

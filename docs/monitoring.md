@@ -96,7 +96,7 @@ docker run --rm --entrypoint promtool -v "$PWD/monitoring/prometheus:/etc/promet
 ## Health checks
 
 - `/actuator/health/liveness`: is the process alive? Docker's `HEALTHCHECK` uses it,
-  and so will Kubernetes' liveness probe (phase 4).
+  and so does the Kubernetes liveness probe ([kubernetes.md](kubernetes.md)).
 - `/actuator/health/readiness`: can it serve traffic? Includes **database, Redis and RabbitMQ**,
   so a load balancer stops sending requests to an instance that has lost its DB.
 
@@ -107,7 +107,9 @@ object per line, with `@timestamp`, `log.level`, `service.name`, `message`, `err
 which log tools such as Loki, Elasticsearch or Datadog can index without regex parsing:
 
 ```bash
-docker logs upimesh-app 2>&1 | grep '"level":"ERROR"'
+docker compose --profile app logs payment-service settlement-worker 2>&1 | grep '"level":"ERROR"'
+# follow one request across services by the gateway's request id
+docker compose --profile app logs 2>&1 | grep '"requestId":"<id from the X-Request-ID header>"'
 ```
 
 Locally (`mvnw spring-boot:run`) logs stay human-readable.

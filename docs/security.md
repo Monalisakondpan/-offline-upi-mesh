@@ -61,7 +61,6 @@ request spends one. Short bursts are allowed; sustained floods get **HTTP 429** 
 | Endpoint | Limit | Counted per | Protects against |
 |---|---|---|---|
 | `POST /api/auth/login` | 5 / min | client IP | password guessing |
-| `POST /api/demo/send` | 10 / min | user | one user flooding the mesh |
 | `POST /api/bridge/ingest` | 60 / min | user | one bridge flooding the server |
 | any other `/api/**` | 300 / min | user or IP | general abuse |
 
@@ -69,6 +68,20 @@ The bucket lives in Redis and is updated by **one Lua script** (`RedisRateLimite
 runs a script atomically, so two server instances can never both spend the last token. The
 script also reads the time from Redis (`TIME`), so servers with slightly different clocks
 still agree.
+
+In front of all services the **gateway** (NGINX `limit_req`) adds per-IP limits: a
+general one (100 requests/s with a burst of 200) and a stricter one for sending money
+from the simulated phone (`POST /api/demo/send`: 30 / min). Behind the gateway,
+Tomcat takes the client IP from `X-Forwarded-For`, but only when the request comes
+from a private-network address, so nobody on the internet can choose their own bucket.
+
+### Across services
+
+payment-service **issues** the JWTs. mesh-simulator and notification-service only
+**verify** them, with the same key and issuer, and check the same Redis
+revocation key, so logging out works everywhere at once. mesh-simulator forwards
+the user's token when it uploads to the bank, so the bank applies its own
+authentication and per-user limits to every upload.
 
 If Redis is down, requests are **allowed** and a warning is logged. This is a deliberate
 choice: an outage of the limiter should not take payments down with it.
@@ -105,9 +118,10 @@ overwriting the first. The pipeline then **retries the settlement up to 4 times 
 data**, with a small random delay so the retries don't collide again
 (`IdempotencyConcurrencyTest.concurrentPaymentsFromSameSenderAllSettle`).
 
-## Not done yet (later phases)
+## Not done (on purpose, for a demo)
 
 - Refresh tokens (users simply log in again after 60 minutes).
-- Rate limiting by client IP must use a trusted `X-Forwarded-For` header once there is a
-  load balancer in front of the app (phase 4).
-- HTTPS: terminated at the load balancer (phase 4).
+- HTTPS: would be terminated at the gateway or a cloud load balancer; local traffic is plain HTTP.
+- Asymmetric JWT signing (RS256 + JWKS): today every service holds the shared HMAC key, so any
+  of them could mint tokens. With a key pair only payment-service could. See
+  [system-design.md](system-design.md#9-trade-offs-and-what-production-would-change).

@@ -1,0 +1,93 @@
+# notification-service: WebSocket connections. Every replica receives every
+# event (its own RabbitMQ queue on the fanout), so a browser may connect to any.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }   # zero-downtime deploys
+  selector:
+    matchLabels: { app: notification-service }
+  template:
+    metadata:
+      labels: { app: notification-service }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9081"
+        prometheus.io/path: /actuator/prometheus
+    spec:
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true          # the image runs as uid 10001
+        fsGroup: 10001              # mounted Secrets are readable by the app's group
+        seccompProfile: { type: RuntimeDefault }
+      # Spread replicas over nodes when there are several (one node on Docker Desktop).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: notification-service } }
+      containers:
+        - name: notification-service
+          image: upimesh/notification-service
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: app-config }
+          env:
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: JWT_SECRET } }
+            - name: RABBITMQ_PASSWORD
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: RABBITMQ_PASSWORD } }
+          ports:
+            - { containerPort: 8080, name: http }
+            - { containerPort: 9081, name: management }
+          # JVM start-up is slow on a small CPU limit: liveness only starts once
+          # the startup probe has passed (up to 3 minutes).
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: management }
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: management }
+            periodSeconds: 10
+            failureThreshold: 3
+          # Not ready = taken out of the Service (no traffic) until the database,
+          # Redis and RabbitMQ it needs are reachable again.
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: management }
+            periodSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            # Give the Service/gateway a moment to stop sending traffic before
+            # Spring's graceful shutdown starts.
+            preStop: { sleep: { seconds: 5 } }
+          resources:
+            requests: { cpu: 100m, memory: 384Mi }
+            limits: { cpu: "1", memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-service
+spec:
+  selector: { app: notification-service }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+    - { name: management, port: 9081, targetPort: management }
+---
+# Voluntary disruptions (node drain, cluster upgrade) never take all replicas at once.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: notification-service
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: notification-service }

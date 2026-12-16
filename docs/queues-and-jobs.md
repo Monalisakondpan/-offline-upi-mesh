@@ -61,13 +61,16 @@ most unit tests use it.
 | `outbox-rescue` | 30 s | Re-send payments unfinished 2 min after publishing (max 5×) |
 | `outbox-cleanup` | 60 s | Delete ciphertexts of finished payments |
 | `reconciliation` | 5 min | Check every balance against the ledger |
+| `abandoned-sweeper` | 60 s | Close payments unfinished for 15 min with nothing left to retry them (FAILED "abandoned") |
 | idempotency cache sweep | 60 s | In-memory store only: drop expired hashes |
 
 Intervals live in `application.properties` (`upi.jobs.*`).
 
 ## Live updates (WebSocket)
 
-The dashboard opens one **STOMP over WebSocket** connection to `/ws`.
+The dashboard opens one **STOMP over WebSocket** connection to `/ws`, which the
+gateway routes to **notification-service** (its own service since phase 4: see
+[system-design.md](system-design.md)).
 
 - **Authentication:** browsers cannot add headers to a WebSocket handshake, so
   the JWT travels in the STOMP `CONNECT` frame. `StompAuthInterceptor` runs the

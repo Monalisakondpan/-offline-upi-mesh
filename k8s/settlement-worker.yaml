@@ -1,0 +1,118 @@
+# settlement-worker: the same image as payment-service in the worker role.
+# Decrypts (RSA) and checks PINs (BCrypt): CPU-bound, so it scales on CPU,
+# separately from the API. No Service: nothing calls it, it pulls from RabbitMQ.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: settlement-worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }   # zero-downtime deploys
+  selector:
+    matchLabels: { app: settlement-worker }
+  template:
+    metadata:
+      labels: { app: settlement-worker }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9081"
+        prometheus.io/path: /actuator/prometheus
+    spec:
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true          # the image runs as uid 10001
+        fsGroup: 10001              # mounted Secrets are readable by the app's group
+        seccompProfile: { type: RuntimeDefault }
+      # Spread replicas over nodes when there are several (one node on Docker Desktop).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: settlement-worker } }
+      containers:
+        - name: settlement-worker
+          image: upimesh/payment-service
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: app-config }
+          env:
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: JWT_SECRET } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: DB_PASSWORD } }
+            - name: RABBITMQ_PASSWORD
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: RABBITMQ_PASSWORD } }
+            - { name: WORKER_ENABLED, value: "true" }    # consumes upi.settlement.q
+          ports:
+            - { containerPort: 8080, name: http }
+            - { containerPort: 9081, name: management }
+          # JVM start-up is slow on a small CPU limit: liveness only starts once
+          # the startup probe has passed (up to 3 minutes).
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: management }
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: management }
+            periodSeconds: 10
+            failureThreshold: 3
+          # Not ready = taken out of the Service (no traffic) until the database,
+          # Redis and RabbitMQ it needs are reachable again.
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: management }
+            periodSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            # Give the Service/gateway a moment to stop sending traffic before
+            # Spring's graceful shutdown starts.
+            preStop: { sleep: { seconds: 5 } }
+          resources:
+            requests: { cpu: 500m, memory: 640Mi }
+            limits: { cpu: "1", memory: 640Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: bank-keys, mountPath: /app/keys, readOnly: true }
+      volumes:
+        # The bank's RSA keypair, identical in every replica (k8s/deploy.sh creates it)
+        - name: bank-keys
+          secret:
+            secretName: bank-keys
+            defaultMode: 0440
+---
+# Voluntary disruptions (node drain, cluster upgrade) never take all replicas at once.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: settlement-worker
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: settlement-worker }
+---
+# The queue grows when workers are busy; busy workers = high CPU, so CPU is a
+# good proxy. (KEDA could scale on queue length directly; HPA keeps it built-in.)
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: settlement-worker
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: settlement-worker }
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 60 }   # % of the CPU request
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 2, periodSeconds: 30 }]
+    scaleDown:
+      stabilizationWindowSeconds: 120     # do not flap when a burst ends
+      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]

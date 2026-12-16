@@ -1,0 +1,74 @@
+# The gateway: NGINX, the same config template as Docker Compose
+# (gateway/nginx.conf.template, mounted from the gateway-nginx ConfigMap).
+#
+# type: LoadBalancer -> Docker Desktop publishes it on localhost:8090.
+# (Compose uses 8088 on this laptop; both stacks can run side by side.)
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+spec:
+  type: LoadBalancer
+  selector: { app: gateway }
+  ports:
+    - { name: http, port: 8090, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: gateway }
+  template:
+    metadata:
+      labels: { app: gateway }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101                # nginx-unprivileged's user
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.29-alpine
+          env:
+            - { name: NGINX_ENVSUBST_OUTPUT_DIR, value: /etc/nginx }
+            - { name: DNS_RESOLVER, value: kube-dns.kube-system.svc.cluster.local }
+            - { name: SVC_SUFFIX, value: .upimesh.svc.cluster.local }
+            - { name: GATEWAY_RPS, value: "100" }
+          ports: [{ containerPort: 8080, name: http }]
+          readinessProbe:
+            httpGet: { path: /gateway/health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /gateway/health, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/nginx/templates, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: config
+          configMap:
+            name: gateway-nginx
+            items: [{ key: nginx.conf.template, path: nginx.conf.template }]
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: gateway }

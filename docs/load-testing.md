@@ -22,11 +22,13 @@ silently sends nothing cannot pass).
 ## Run it
 
 ```bash
-# 1. Start the stack with the rate limits raised (otherwise you measure the limiter)
-INGEST_PER_MINUTE=100000 API_PER_MINUTE=100000 docker compose --profile app up -d --build
+# 1. Start the stack with the rate limits raised (otherwise you measure the limiters)
+INGEST_PER_MINUTE=100000 API_PER_MINUTE=100000 LOGIN_PER_MINUTE=100 GATEWAY_RPS=2000 \
+  docker compose --profile app up -d --build
 
-# 2. Run k6 inside the app container's network (no install needed)
-docker run --rm --network container:upimesh-app -v "$PWD/loadtest:/scripts:ro" \
+# 2. Run k6 in the gateway's network namespace (no install needed): every request
+#    goes through NGINX to the payment-service replicas, like a real client's.
+docker run --rm --network container:upimesh-gateway -v "$PWD/loadtest:/scripts:ro" \
   grafana/k6:1.4.2 run -e BASE_URL=http://localhost:8080 -e RATE=50 -e DURATION=1m /scripts/payments.js
 ```
 
@@ -36,6 +38,27 @@ users, so wait a minute between runs (or set `LOGIN_PER_MINUTE=100`).
 Watch it live in Grafana (http://localhost:3001) while it runs.
 
 ## Results
+
+### Phase 4: microservices behind the gateway
+
+50 payments/s for 60 s through NGINX → 2 payment-service replicas → RabbitMQ →
+1 settlement-worker:
+
+| Metric | Result |
+|---|---|
+| Payments settled (from the ledger, after the queue drained) | **3,000 / 3,000** |
+| Errors / invalid / failed | 0 / 0 / 0 |
+| Upload p95 (bank answers 202 ACCEPTED) | **49 ms** |
+| Dashboard reads p95 | 42 ms |
+| Queue empty after the last upload | immediately |
+| Uploads per API replica (`least_conn`) | 1,690 / 1,628 |
+| Duplicate uploads correctly dropped | 318 |
+
+The final outcomes come from `GET /api/admin/stats`, read from the database. With
+several replicas, per-instance Prometheus counters would each show only part of
+the traffic; the ledger gives one answer.
+
+### Earlier phases (one process)
 
 Laptop: Intel Core Ultra 5 225H, 16 GB, Docker Desktop (WSL 2). App container
 capped at 768 MB. One app instance, PostgreSQL 17, Redis 7.

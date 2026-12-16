@@ -1,0 +1,19 @@
+# Non-secret settings shared by the Java services. Secrets (JWT key, passwords,
+# the bank's RSA keypair) live in the Secrets that k8s/deploy.sh creates.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  DB_URL: jdbc:postgresql://postgres:5432/upimesh
+  DB_USER: upimesh
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USER: upimesh
+  BANK_URL: http://gateway:8090           # mesh-simulator reaches the bank through the gateway
+  UPI_RATELIMIT_LOGINPERMINUTE: "5"
+  UPI_RATELIMIT_INGESTPERMINUTE: "60"
+  UPI_RATELIMIT_APIPERMINUTE: "300"
+  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError -XX:ActiveProcessorCount=2"
