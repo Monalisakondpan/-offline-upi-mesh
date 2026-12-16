@@ -76,6 +76,19 @@
         }
         .balance { font-family: 'Consolas', monospace; color: #56d364; font-weight: 600; }
         .small { font-size: 12px; color: #8b949e; }
+        button:disabled { opacity: 0.6; cursor: wait; }
+        #status {
+            margin-top: 16px; padding: 12px 14px; border-radius: 6px; font-size: 14px;
+            border: 1px solid #30363d; background: #0d1117; color: #8b949e;
+            transition: background 0.3s;
+        }
+        #status.ok    { border-color: #2ea043; background: #04260f; color: #7ee787; }
+        #status.error { border-color: #da3633; background: #2d0b0c; color: #ffa198; }
+        #status .next { display: block; margin-top: 6px; color: #e6edf3; font-weight: 600; }
+        .device.flash { animation: flash 1.6s ease-out; }
+        @keyframes flash { 0% { box-shadow: 0 0 0 3px #58a6ff; } 100% { box-shadow: 0 0 0 0 transparent; } }
+        tr.flash td { animation: rowflash 2s ease-out; }
+        @keyframes rowflash { 0% { background: #1f6feb55; } 100% { background: transparent; } }
     </style>
 </head>
 <body>
@@ -107,23 +120,25 @@
             </select>
             ₹<input type="number" id="amount" value="500" style="width: 100px">
             PIN <input type="text" id="pin" value="1234" style="width: 80px" maxlength="4">
-            <button onclick="sendPacket()">📤 Inject into Mesh</button>
+            <button id="btn-send" onclick="sendPacket()">📤 Inject into Mesh</button>
         </div>
 
         <div style="margin-top: 16px">
             <span class="step-num">2</span><strong>Gossip</strong> — packets hop device-to-device
-            <button class="secondary" onclick="gossip()">🔄 Run Gossip Round</button>
+            <button id="btn-gossip" class="secondary" onclick="gossip()">🔄 Run Gossip Round</button>
         </div>
 
         <div style="margin-top: 16px">
             <span class="step-num">3</span><strong>Bridge node walks outside, hits 4G</strong>
-            <button class="secondary" onclick="flushBridges()">📡 Bridges Upload to Backend</button>
+            <button id="btn-flush" class="secondary" onclick="flushBridges()">📡 Bridges Upload to Backend</button>
             <span class="small">(parallel — exercises idempotency)</span>
         </div>
 
         <div style="margin-top: 16px">
-            <button class="danger" onclick="resetMesh()">🗑 Reset Mesh + Cache</button>
+            <button id="btn-reset" class="danger" onclick="resetMesh()">🗑 Reset Mesh + Cache</button>
         </div>
+
+        <div id="status">👋 Start with step 1: choose who pays whom, then click <b>Inject into Mesh</b>.</div>
     </div>
 
     <div class="grid grid-2">
@@ -181,7 +196,7 @@ async function refresh() {
     const m = await fetch('/api/mesh/state').then(r => r.json());
     const devicesDiv = document.getElementById('devices');
     devicesDiv.innerHTML = m.devices.map(d => `
-        <div class="device ${d.hasInternet ? 'bridge' : 'offline'}">
+        <div class="device ${d.hasInternet ? 'bridge' : 'offline'}" id="dev-${esc(d.deviceId)}">
             <strong>${esc(d.deviceId)}</strong>
             <span class="badge ${d.hasInternet ? 'badge-online' : 'badge-offline'}">
                 ${d.hasInternet ? '🌐 4G' : '🚫 OFFLINE'}
@@ -203,7 +218,7 @@ async function refresh() {
     // Transactions
     const txs = await fetch('/api/transactions').then(r => r.json());
     document.querySelector('#tx-table tbody').innerHTML = txs.map(t => `
-        <tr>
+        <tr id="tx-${esc(t.id)}">
             <td>${esc(t.id)}</td><td>${esc(t.senderVpa)}</td><td>${esc(t.receiverVpa)}</td>
             <td class="balance">${money(t.amount)}</td>
             <td class="status-${esc(t.status)}">${esc(t.status)}
@@ -215,44 +230,135 @@ async function refresh() {
     `).join('');
 }
 
-async function sendPacket() {
-    const body = {
-        senderVpa: document.getElementById('senderVpa').value,
-        receiverVpa: document.getElementById('receiverVpa').value,
-        amount: parseFloat(document.getElementById('amount').value),
-        pin: document.getElementById('pin').value,
-        ttl: 5,
-        startDevice: 'phone-alice'
-    };
-    const r = await fetch('/api/demo/send', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(body)
-    }).then(r => r.json());
-    log(`📤 Packet ${r.packetId.substring(0,8)} encrypted & injected at ${r.injectedAt} (TTL ${r.ttl})`);
-    log(`   ciphertext (truncated): ${r.ciphertextPreview}`);
-    refresh();
+// Shows the result of the last action right under the buttons.
+function setStatus(kind, html, next) {
+    const el = document.getElementById('status');
+    el.className = kind;
+    el.innerHTML = html + (next ? `<span class="next">👉 Next: ${next}</span>` : '');
 }
 
-async function gossip() {
-    const r = await fetch('/api/mesh/gossip', {method: 'POST'}).then(r => r.json());
-    log(`🔄 Gossip: ${r.transfers} transfer(s) — ${JSON.stringify(r.deviceCounts)}`);
-    refresh();
+function flash(selector) {
+    const el = document.querySelector(selector);
+    if (!el) return;
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
 }
 
-async function flushBridges() {
-    const r = await fetch('/api/mesh/flush', {method: 'POST'}).then(r => r.json());
-    log(`📡 ${r.uploadsAttempted} bridge upload(s):`);
-    r.results.forEach(res => {
-        log(`   ${res.bridgeNode} packet ${res.packetId} → ${res.outcome}` +
-            (res.reason ? ` (${res.reason})` : ''));
+// Runs one button's action: disables the button, reports errors visibly.
+async function runAction(buttonId, workingText, action) {
+    const btn = document.getElementById(buttonId);
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '⏳ ' + workingText;
+    try {
+        await action();
+    } catch (e) {
+        setStatus('error', `❌ ${esc(e.message)}`, 'check that the server is running, then try again.');
+        log('❌ ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = label;
+    }
+}
+
+async function postJson(url, body) {
+    const res = await fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: body === undefined ? undefined : JSON.stringify(body)
     });
-    refresh();
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* empty or non-JSON body */ }
+    if (!res.ok) {
+        const detail = data && (data.error || data.message);
+        throw new Error(`Server answered HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+    }
+    return data;
 }
 
-async function resetMesh() {
-    await fetch('/api/mesh/reset', {method: 'POST'});
-    log('🗑 mesh + idempotency cache cleared');
-    refresh();
+function sendPacket() {
+    return runAction('btn-send', 'Encrypting…', async () => {
+        const amount = parseFloat(document.getElementById('amount').value);
+        const senderVpa = document.getElementById('senderVpa').value;
+        const receiverVpa = document.getElementById('receiverVpa').value;
+        if (!(amount > 0)) {
+            setStatus('error', '❌ Enter an amount greater than 0.');
+            return;
+        }
+        const r = await postJson('/api/demo/send', {
+            senderVpa, receiverVpa, amount,
+            pin: document.getElementById('pin').value,
+            ttl: 5,
+            startDevice: 'phone-alice'
+        });
+        log(`📤 Packet ${r.packetId.substring(0,8)} encrypted & injected at ${r.injectedAt} (TTL ${r.ttl})`);
+        log(`   ciphertext (truncated): ${r.ciphertextPreview}`);
+        setStatus('ok',
+            `✅ Payment of ₹${amount.toFixed(2)} from ${esc(senderVpa)} to ${esc(receiverVpa)} was encrypted ` +
+            `into packet <b>${esc(r.packetId.substring(0,8))}</b> and is now on <b>${esc(r.injectedAt)}</b>. ` +
+            `No money has moved yet: the phone is offline.`,
+            'click <b>🔄 Run Gossip Round</b> to pass it to nearby phones.');
+        await refresh();
+        flash('#dev-' + CSS.escape(r.injectedAt));
+    });
+}
+
+function gossip() {
+    return runAction('btn-gossip', 'Gossiping…', async () => {
+        const r = await postJson('/api/mesh/gossip');
+        log(`🔄 Gossip: ${r.transfers} transfer(s) — ${JSON.stringify(r.deviceCounts)}`);
+        await refresh();
+        if (r.transfers === 0) {
+            setStatus('ok', 'ℹ️ Gossip ran, but there was nothing new to pass on.',
+                r.deviceCounts['phone-bridge'] > 0
+                    ? 'the bridge already has the packet: click <b>📡 Bridges Upload to Backend</b>.'
+                    : 'inject a payment first (step 1).');
+            return;
+        }
+        setStatus('ok',
+            `✅ ${r.transfers} packet copies hopped between phones. ` +
+            `<b>phone-bridge</b> now holds ${r.deviceCounts['phone-bridge'] || 0} packet(s).`,
+            'click <b>📡 Bridges Upload to Backend</b>: the bridge phone "walks outside" and uploads.');
+        Object.keys(r.deviceCounts).forEach(id => flash('#dev-' + CSS.escape(id)));
+    });
+}
+
+function flushBridges() {
+    return runAction('btn-flush', 'Uploading…', async () => {
+        const r = await postJson('/api/mesh/flush');
+        log(`📡 ${r.uploadsAttempted} bridge upload(s):`);
+        r.results.forEach(res => {
+            log(`   ${res.bridgeNode} packet ${res.packetId} → ${res.outcome}` +
+                (res.reason ? ` (${res.reason})` : ''));
+        });
+        await refresh();
+        if (r.uploadsAttempted === 0) {
+            setStatus('ok', 'ℹ️ The bridge phone had nothing to upload.',
+                'inject a payment, then run a gossip round so it reaches the bridge.');
+            return;
+        }
+        const count = o => r.results.filter(x => x.outcome === o).length;
+        const parts = [
+            ['SETTLED', '✅ settled'], ['REJECTED', '⛔ rejected'], ['INVALID', '🚫 invalid'],
+            ['DUPLICATE_DROPPED', '♻️ duplicate (ignored)'], ['ERROR', '⚠️ error, retry later']
+        ].filter(([o]) => count(o) > 0).map(([o, text]) => `${count(o)} ${text}`);
+        const reasons = r.results.filter(x => x.reason).map(x => esc(x.reason));
+        setStatus(count('SETTLED') > 0 || count('DUPLICATE_DROPPED') > 0 ? 'ok' : 'error',
+            `📡 Uploaded ${r.uploadsAttempted} packet(s): ${parts.join(', ')}` +
+            (reasons.length ? ` (reason: ${[...new Set(reasons)].join(', ')})` : '') +
+            '. See the balances and the ledger below.',
+            'upload again to see duplicates being ignored, or <b>Reset</b> and send another payment.');
+        r.results.forEach(x => { if (x.transactionId > 0) flash('#tx-' + x.transactionId); });
+    });
+}
+
+function resetMesh() {
+    return runAction('btn-reset', 'Resetting…', async () => {
+        await postJson('/api/mesh/reset');
+        log('🗑 mesh + idempotency cache cleared');
+        await refresh();
+        setStatus('ok', '🗑 All phones are empty again. Balances and the ledger are kept (they live in the database).',
+            'compose a new payment and click <b>📤 Inject into Mesh</b>.');
+    });
 }
 
 refresh();
