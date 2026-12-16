@@ -38,7 +38,22 @@ You'll see all three in the dashboard.
 ### Prerequisites
 
 - **JDK 17 or newer** installed and on PATH (or `JAVA_HOME` set). Check with `java -version`.
-- That's it. No database, no Redis, no Maven (the wrapper handles it). Just Java.
+- **Docker Desktop** running (it hosts PostgreSQL). No Docker account needed.
+- No Maven install needed (the wrapper handles it).
+
+### Start the database
+
+```cmd
+docker compose up -d
+```
+
+This starts PostgreSQL 17 on **localhost:5434**. Data is kept in a Docker volume, so
+balances and transactions survive restarts. On first start of the app, Flyway creates
+the tables and seeds four demo accounts.
+
+To browse the data (for example in pgAdmin): host `localhost`, port `5434`,
+database `upimesh`, user `upimesh`, password `upimesh`.
+`docker compose down -v` wipes everything and starts fresh.
 
 ### Run on Windows
 
@@ -47,6 +62,9 @@ Open a terminal in the project folder and run:
 ```cmd
 mvnw.cmd spring-boot:run
 ```
+
+On first start the server also generates its RSA keypair into `./keys/` (git-ignored)
+and reuses it afterwards.
 
 The first run downloads Maven (~10 MB) and all dependencies (~80 MB) — give it a couple of minutes. Subsequent runs start in a few seconds.
 
@@ -74,7 +92,7 @@ You'll get a dark dashboard with everything you need to drive the demo.
 mvnw.cmd test
 ```
 
-The interesting one is `IdempotencyConcurrencyTest` — it fires three threads delivering the same packet simultaneously and asserts that exactly one settles.
+Tests use an in-memory H2 database in PostgreSQL mode with the same Flyway migrations, so they need no Docker. The interesting one is `IdempotencyConcurrencyTest` — it fires three threads delivering the same packet simultaneously and asserts that exactly one settles.
 
 ---
 
@@ -118,7 +136,7 @@ The backend pipeline runs:
 4. Verify freshness (signedAt within 24 hours).
 5. Run the debit/credit in a single DB transaction.
 
-Watch the **Account Balances** table — money has moved. Watch the **Transaction Ledger** — a new row appears.
+Watch the **Account Balances** table — money has moved. Watch the **Transaction Ledger** — a new row appears, with its state history (`RECEIVED → DECRYPTED → SETTLED`). Try sending more than Dave's ₹500 to see `REJECTED (insufficient_funds)`.
 
 ### Step 4 — Demonstrate idempotency (the killer feature)
 
@@ -169,18 +187,43 @@ This test creates one packet, fires 3 threads at `BridgeIngestionService.ingest(
 │       │                                  SETNX). Duplicates rejected    │
 │       │                                  here, before any work.         │
 │       ▼                                                                 │
-│  [3] HybridCryptoService.decrypt(ciphertext)                            │
+│  [3] LedgerService.openOrResume()  ──▶ row in state RECEIVED            │
+│       │       (unique packet_hash: replays are caught even after a      │
+│       │        restart wipes the cache)                                 │
+│       ▼                                                                 │
+│  [4] HybridCryptoService.decrypt(ciphertext)          fail ──▶ FAILED   │
 │       │       (RSA-OAEP unwraps AES key, AES-GCM decrypts payload       │
 │       │        AND verifies the auth tag — tampering = exception)       │
 │       ▼                                                                 │
-│  [4] Freshness check: signedAt within last 24h                          │
-│       │                                                                 │
+│  [5] Validate fields, mark DECRYPTED               malformed ──▶ FAILED │
 │       ▼                                                                 │
-│  [5] SettlementService.settle()                                         │
-│       @Transactional: debit sender, credit receiver, write ledger       │
-│       @Version on Account = optimistic locking (defense in depth)       │
-└─────────────────────────────────────────────────────────────────────────┘
+│  [6] Freshness check: signedAt within last 24h        stale ──▶ FAILED  │
+│       ▼                                                                 │
+│  [7] SettlementService.settle()            business rule ──▶ REJECTED   │
+│       @Transactional: debit sender, credit receiver, ──▶ SETTLED        │
+│       @Version on Account + Transaction = optimistic locking            │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     ▼
+                    PostgreSQL (schema managed by Flyway)
 ```
+
+### Payment state machine
+
+Every packet that reaches the backend becomes one row in `transactions` and moves
+through these states. Every change is appended to `transaction_events`, so each
+payment carries its own audit trail. Illegal moves (for example `SETTLED → REJECTED`)
+throw an exception: see `TransactionStatus.java`.
+
+```
+RECEIVED ──► DECRYPTED ──► SETTLED     money moved
+   │             ├──────► REJECTED    insufficient_funds, unknown_receiver, amount_exceeds_limit, ...
+   │             └──────► FAILED      stale_packet, future_dated
+   └────────────────────► FAILED      decryption_failed (tampered), malformed_* (garbage inside)
+```
+
+If something unexpected breaks mid-way (database down, concurrent update), the bridge
+gets `ERROR`, the cache claim is released, and the next delivery of the same packet
+resumes from the last saved state instead of being dropped as a duplicate.
 
 ---
 
@@ -249,10 +292,14 @@ See `BridgeIngestionService.java` for the freshness check.
 upi-offline-mesh/
 ├── pom.xml                                  Maven build, Spring Boot 3.3, Java 17
 ├── mvnw, mvnw.cmd                           Maven wrapper (no install needed)
+├── docker-compose.yml                       PostgreSQL 17 (pgvector image) on port 5434
 ├── README.md                                this file
+├── docs/indexing.md                         Why each index exists + measured speed-ups
+├── scripts/index-benchmark.sql              500k-row EXPLAIN ANALYZE benchmark (rolled back)
 └── src/main/
     ├── resources/
-    │   ├── application.properties           H2 in-memory DB, port 8080, TTLs
+    │   ├── application.properties           PostgreSQL connection, port 8080, TTLs, key dir
+    │   ├── db/migration/V1..V5__*.sql       Flyway migrations: tables, indexes, seed accounts
     │   └── templates/dashboard.html         The interactive demo UI
     └── java/com/demo/upimesh/
         ├── UpiMeshApplication.java          Spring Boot main class
@@ -260,22 +307,27 @@ upi-offline-mesh/
         ├── model/                           ── Domain layer
         │   ├── Account.java                 JPA entity. @Version = optimistic lock
         │   ├── AccountRepository.java       Spring Data JPA
-        │   ├── Transaction.java             Settled-tx ledger. unique idx on packetHash
+        │   ├── Transaction.java             One row per packet; transitionTo() enforces the state machine
+        │   ├── TransactionStatus.java       States + allowed transitions
+        │   ├── TransactionEvent.java        Append-only history of state changes
+        │   ├── TransactionView.java         API response shape (record)
         │   ├── TransactionRepository.java   Spring Data JPA
         │   ├── MeshPacket.java              Wire format. Outer fields readable, ciphertext opaque
         │   └── PaymentInstruction.java      Decrypted payload (sender/receiver/amount/nonce/time)
         │
         ├── crypto/                          ── Cryptography layer
-        │   ├── ServerKeyHolder.java         Generates RSA-2048 keypair on startup
+        │   ├── ServerKeyHolder.java         RSA-2048 keypair: generated once, saved to ./keys, reloaded
         │   └── HybridCryptoService.java     RSA-OAEP + AES-256-GCM encrypt/decrypt + ciphertext hash
         │
         ├── service/                         ── Business logic
-        │   ├── DemoService.java             Seeds accounts, simulates a sender phone
+        │   ├── DemoService.java             Simulates a sender phone (builds + encrypts packets)
         │   ├── VirtualDevice.java           One simulated phone in the mesh
         │   ├── MeshSimulatorService.java    Gossip protocol across virtual devices
         │   ├── IdempotencyService.java      ConcurrentHashMap = JVM-local Redis SETNX
-        │   ├── SettlementService.java       @Transactional debit + credit + ledger insert
-        │   └── BridgeIngestionService.java  THE pipeline: hash → claim → decrypt → freshness → settle
+        │   ├── LedgerService.java           Persists each state change in its own DB transaction
+        │   ├── PaymentInstructionValidator  Rejects malformed decrypted input (bad VPAs, amounts)
+        │   ├── SettlementService.java       @Transactional business rules + debit/credit + SETTLED
+        │   └── BridgeIngestionService.java  THE pipeline: hash → claim → open → decrypt → validate → freshness → settle
         │
         ├── controller/                      ── HTTP layer
         │   ├── ApiController.java           All REST endpoints
@@ -285,7 +337,10 @@ upi-offline-mesh/
             └── AppConfig.java               @EnableScheduling for cache eviction
 
 src/test/java/com/demo/upimesh/
-└── IdempotencyConcurrencyTest.java          The 3-bridges-at-once test + tamper test
+├── IdempotencyConcurrencyTest.java          The 3-bridges-at-once test + tamper test
+├── IngestionPipelineTest.java               Every outcome, replay after restart, retry after failure
+├── model/TransactionStatusTest.java         State machine unit tests
+└── crypto/ServerKeyHolderTest.java          Keys survive a restart
 ```
 
 ---
@@ -297,16 +352,14 @@ src/test/java/com/demo/upimesh/
 | GET | `/` | Dashboard HTML |
 | GET | `/api/server-key` | Server's RSA public key (base64) |
 | GET | `/api/accounts` | All accounts and balances |
-| GET | `/api/transactions` | Last 20 transactions |
+| GET | `/api/transactions` | Last 20 transactions, each with its state history |
+| GET | `/api/transactions/{id}` | One transaction with its state history |
 | GET | `/api/mesh/state` | Current state of every virtual device |
 | POST | `/api/demo/send` | Simulate sender phone — encrypt + inject packet |
 | POST | `/api/mesh/gossip` | Run one round of gossip across the mesh |
 | POST | `/api/mesh/flush` | Bridges with internet upload to backend (parallel) |
 | POST | `/api/mesh/reset` | Clear mesh + idempotency cache |
 | POST | `/api/bridge/ingest` | **The production endpoint.** Real bridges POST here |
-| GET | `/h2-console` | Browse the in-memory database |
-
-H2 console login: JDBC URL `jdbc:h2:mem:upimesh`, username `sa`, no password.
 
 ### Request format for `/api/bridge/ingest`
 
@@ -327,12 +380,22 @@ X-Hop-Count: 3
 Response:
 ```json
 {
-  "outcome": "SETTLED",                     // or "DUPLICATE_DROPPED" or "INVALID"
+  "outcome": "SETTLED",
   "packetHash": "a3f8c9...",
-  "reason": null,                            // populated on INVALID
-  "transactionId": 42                        // populated on SETTLED
+  "reason": null,
+  "transactionId": 42
 }
 ```
+
+| `outcome` | Meaning | Bridge should retry? |
+|---|---|---|
+| `SETTLED` | Money moved | No |
+| `REJECTED` | Valid packet, refused by a business rule; `reason` says which | No |
+| `DUPLICATE_DROPPED` | Already processed | No |
+| `INVALID` | Tampered, malformed or stale; `reason` says which | No |
+| `ERROR` | Temporary server problem | Yes, later |
+
+A request without a `ciphertext` is refused with HTTP 400.
 
 ---
 
@@ -343,11 +406,16 @@ Run all tests:
 mvnw.cmd test
 ```
 
-The three included tests:
+22 tests. Highlights:
 
-- **`encryptDecryptRoundTrip`** — sanity-check that hybrid encryption is symmetric.
-- **`tamperedCiphertextIsRejected`** — flip a byte in the ciphertext, verify that `BridgeIngestionService` returns `INVALID` instead of crashing or settling.
 - **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, simultaneous delivery. Asserts exactly one `SETTLED`, two `DUPLICATE_DROPPED`, and that the sender's balance changed by exactly the amount once.
+- **`tamperedCiphertextIsRejected`** / **`tamperedPacketIsStoredAsFailed`** — flip a byte in the ciphertext; the result is `INVALID` and a `RECEIVED → FAILED` row with nothing from the packet stored.
+- **`insufficientFundsIsReportedAsRejected`** — the bridge is told `REJECTED (insufficient_funds)` and no money moves.
+- **`replayAfterCacheLossIsStillDropped`** — wipe the in-memory cache (as a restart would); the database still recognises the packet.
+- **`temporaryFailureCanBeRetried`** — settlement fails once with a database error; the retry resumes the same row and settles exactly once.
+- **`stalePacketIsFailedAfterDecryption`**, **`malformedVpaIsFailedBeforeAnythingIsStored`**, **`unknownReceiverIsRejected`**, **`amountAboveUpiLimitIsRejected`**.
+- **`TransactionStatusTest`** — every allowed and forbidden state transition.
+- **`ServerKeyHolderTest`** — the keypair is identical after a restart.
 
 ---
 
@@ -357,15 +425,14 @@ This is a teaching demo. To make it production-grade you'd swap these things:
 
 | What's in the demo | What it would be in production |
 |---|---|
-| H2 in-memory DB | PostgreSQL / MySQL with replicas |
+| Single PostgreSQL container | Managed PostgreSQL with replicas and backups |
 | `ConcurrentHashMap` for idempotency | Redis with `SET NX EX` |
-| RSA keypair regenerated on every startup | Private key in HSM (AWS KMS, HashiCorp Vault). Public key cached on devices. |
+| RSA keypair in a local `./keys` folder | Private key in HSM (AWS KMS, HashiCorp Vault). Public key cached on devices. |
 | Server-side `DemoService.createPacket()` | Same code running on Android, in a Kotlin port |
 | Software-simulated mesh (`MeshSimulatorService`) | Real BLE GATT or Wi-Fi Direct between phones |
 | One settlement service that owns the ledger | Integration with NPCI / a real bank core |
 | No auth on `/api/bridge/ingest` | Mutual TLS or signed bridge-node certificates |
-| In-memory accounts seeded on startup | Real KYC'd users, real VPAs, real PIN verification against the bank |
-| H2 console exposed | Disabled |
+| Demo accounts seeded by a Flyway migration | Real KYC'd users, real VPAs, real PIN verification against the bank |
 | No rate limiting | Per-bridge-node rate limit, per-sender velocity check |
 | Logs to console | Structured logs to a SIEM, alerts on `INVALID` spikes |
 
@@ -391,6 +458,10 @@ For a college / portfolio project: name the concept honestly as **"mesh-routed d
 **`java: command not found`** — Install JDK 17+. On Windows, `winget install EclipseAdoptium.Temurin.17.JDK` or download from adoptium.net.
 
 **Port 8080 already in use** — Change `server.port` in `application.properties`.
+
+**`Connection to localhost:5434 refused`** — PostgreSQL isn't running. Start Docker Desktop, then `docker compose up -d`.
+
+**Port 5434 already in use** — Change the left side of `"127.0.0.1:5434:5432"` in `docker-compose.yml`, and set `DB_URL=jdbc:postgresql://localhost:<port>/upimesh` before starting the app.
 
 **First `mvnw.cmd` run hangs for a long time** — It's downloading Maven (~10 MB) then dependencies (~80 MB). Give it 2–3 minutes on a normal connection. After that, startup is ~5 seconds.
 

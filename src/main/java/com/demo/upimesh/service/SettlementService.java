@@ -2,95 +2,82 @@ package com.demo.upimesh.service;
 
 import com.demo.upimesh.model.Account;
 import com.demo.upimesh.model.AccountRepository;
-import com.demo.upimesh.model.PaymentInstruction;
 import com.demo.upimesh.model.Transaction;
 import com.demo.upimesh.model.TransactionRepository;
+import com.demo.upimesh.model.TransactionStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.Instant;
+import java.util.Optional;
 
 /**
- * Where the actual ledger update happens. Wrapped in a DB transaction so either
- * BOTH the debit and credit happen, or neither does.
+ * Moves the money for a DECRYPTED transaction, or rejects it.
  *
- * The @Version column on Account gives us optimistic locking — if two threads
- * somehow get past idempotency and both try to debit the same account, the
- * second one will fail with OptimisticLockException rather than corrupting
- * the balance. (In a demo the idempotency layer should always catch this first,
- * but defense in depth.)
+ * Runs in one database transaction: the debit, the credit and the
+ * DECRYPTED -> SETTLED transition are committed together or not at all.
+ * The @Version columns on Account and Transaction give optimistic locking:
+ * if anything else changed those rows in the meantime, the commit fails
+ * instead of silently overwriting a balance.
  */
 @Service
 public class SettlementService {
 
+    /** UPI's per-transaction limit (₹1,00,000). */
+    static final BigDecimal MAX_AMOUNT = new BigDecimal("100000.00");
+
     private static final Logger log = LoggerFactory.getLogger(SettlementService.class);
 
-    @Autowired private AccountRepository accounts;
-    @Autowired private TransactionRepository transactions;
+    private final AccountRepository accounts;
+    private final TransactionRepository transactions;
 
-    @Transactional
-    public Transaction settle(PaymentInstruction instruction, String packetHash,
-                              String bridgeNodeId, int hopCount) {
-
-        Account sender = accounts.findById(instruction.getSenderVpa())
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Unknown sender VPA: " + instruction.getSenderVpa()));
-
-        Account receiver = accounts.findById(instruction.getReceiverVpa())
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Unknown receiver VPA: " + instruction.getReceiverVpa()));
-
-        BigDecimal amount = instruction.getAmount();
-        if (amount.signum() <= 0) {
-            throw new IllegalArgumentException("Amount must be positive");
-        }
-
-        if (sender.getBalance().compareTo(amount) < 0) {
-            log.warn("Insufficient balance: {} has ₹{}, tried to send ₹{}",
-                    sender.getVpa(), sender.getBalance(), amount);
-            return recordRejected(instruction, packetHash, bridgeNodeId, hopCount);
-        }
-
-        sender.setBalance(sender.getBalance().subtract(amount));
-        receiver.setBalance(receiver.getBalance().add(amount));
-        accounts.save(sender);
-        accounts.save(receiver);
-
-        Transaction tx = new Transaction();
-        tx.setPacketHash(packetHash);
-        tx.setSenderVpa(instruction.getSenderVpa());
-        tx.setReceiverVpa(instruction.getReceiverVpa());
-        tx.setAmount(amount);
-        tx.setSignedAt(Instant.ofEpochMilli(instruction.getSignedAt()));
-        tx.setSettledAt(Instant.now());
-        tx.setBridgeNodeId(bridgeNodeId);
-        tx.setHopCount(hopCount);
-        tx.setStatus(Transaction.Status.SETTLED);
-        transactions.save(tx);
-
-        log.info("SETTLED ₹{} from {} to {} (packetHash={}, bridge={}, hops={})",
-                amount, sender.getVpa(), receiver.getVpa(),
-                packetHash.substring(0, 12) + "...", bridgeNodeId, hopCount);
-
-        return tx;
+    public SettlementService(AccountRepository accounts, TransactionRepository transactions) {
+        this.accounts = accounts;
+        this.transactions = transactions;
     }
 
-    private Transaction recordRejected(PaymentInstruction instruction, String packetHash,
-                                       String bridgeNodeId, int hopCount) {
-        Transaction tx = new Transaction();
-        tx.setPacketHash(packetHash);
-        tx.setSenderVpa(instruction.getSenderVpa());
-        tx.setReceiverVpa(instruction.getReceiverVpa());
-        tx.setAmount(instruction.getAmount());
-        tx.setSignedAt(Instant.ofEpochMilli(instruction.getSignedAt()));
-        tx.setSettledAt(Instant.now());
-        tx.setBridgeNodeId(bridgeNodeId);
-        tx.setHopCount(hopCount);
-        tx.setStatus(Transaction.Status.REJECTED);
-        return transactions.save(tx);
+    /** @return the transaction in its final state: SETTLED or REJECTED. */
+    @Transactional
+    public Transaction settle(long txId) {
+        Transaction tx = transactions.findById(txId)
+                .orElseThrow(() -> new IllegalStateException("Transaction " + txId + " not found"));
+
+        Optional<Account> sender = accounts.findById(tx.getSenderVpa());
+        Optional<Account> receiver = accounts.findById(tx.getReceiverVpa());
+        BigDecimal amount = tx.getAmount();
+
+        String rejection = null;
+        if (sender.isEmpty()) {
+            rejection = "unknown_sender";
+        } else if (receiver.isEmpty()) {
+            rejection = "unknown_receiver";
+        } else if (tx.getSenderVpa().equals(tx.getReceiverVpa())) {
+            rejection = "self_transfer";
+        } else if (amount.signum() <= 0) {
+            rejection = "invalid_amount";
+        } else if (amount.compareTo(MAX_AMOUNT) > 0) {
+            rejection = "amount_exceeds_limit";
+        } else if (sender.get().getBalance().compareTo(amount) < 0) {
+            rejection = "insufficient_funds";
+        }
+
+        if (rejection != null) {
+            tx.transitionTo(TransactionStatus.REJECTED, rejection);
+            log.warn("REJECTED tx {} ({}): {} -> {} ₹{}",
+                    tx.getId(), rejection, tx.getSenderVpa(), tx.getReceiverVpa(), amount);
+            return tx;
+        }
+
+        Account from = sender.get();
+        Account to = receiver.get();
+        from.setBalance(from.getBalance().subtract(amount));
+        to.setBalance(to.getBalance().add(amount));
+        tx.transitionTo(TransactionStatus.SETTLED, null);
+
+        log.info("SETTLED tx {}: ₹{} from {} to {} (bridge={}, hops={})",
+                tx.getId(), amount, from.getVpa(), to.getVpa(), tx.getBridgeNodeId(), tx.getHopCount());
+        return tx;
     }
 }

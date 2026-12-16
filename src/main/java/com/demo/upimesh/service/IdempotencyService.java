@@ -39,6 +39,15 @@ public class IdempotencyService {
         return prev == null;
     }
 
+    /**
+     * Give a claim back after a temporary failure (database down, lock conflict),
+     * so a later delivery of the same packet is processed instead of being
+     * dropped as a duplicate.
+     */
+    public void release(String packetHash) {
+        seen.remove(packetHash);
+    }
+
     public int size() {
         return seen.size();
     }

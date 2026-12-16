@@ -4,15 +4,23 @@ import jakarta.persistence.*;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
- * Permanent record of every settled transaction. Once written, never modified.
- * The packetHash is the idempotency key — uniqueness is enforced at the DB level
- * as a defense-in-depth fallback if the Redis-style cache layer ever fails.
+ * Everything the backend knows about one unique packet, from the moment a
+ * bridge delivers it until it reaches a final state.
+ *
+ * State changes only happen through {@link #transitionTo}, which enforces the
+ * rules in {@link TransactionStatus} and appends a {@link TransactionEvent} to
+ * the history, so every row carries its own audit trail.
+ *
+ * packetHash is unique in the database: the last line of defence against
+ * settling the same packet twice, even if the idempotency cache is lost.
  */
 @Entity
-@Table(name = "transactions",
-        indexes = { @Index(name = "idx_packet_hash", columnList = "packetHash", unique = true) })
+@Table(name = "transactions")
 public class Transaction {
 
     @Id
@@ -20,64 +28,107 @@ public class Transaction {
     private Long id;
 
     @Column(nullable = false, unique = true, length = 64)
-    private String packetHash; // SHA-256 hex of the encrypted packet
-
-    @Column(nullable = false)
-    private String senderVpa;
-
-    @Column(nullable = false)
-    private String receiverVpa;
-
-    @Column(nullable = false, precision = 19, scale = 2)
-    private BigDecimal amount;
-
-    @Column(nullable = false)
-    private Instant signedAt; // When the sender originally signed it (offline)
-
-    @Column(nullable = false)
-    private Instant settledAt; // When the backend actually processed it
-
-    @Column(nullable = false)
-    private String bridgeNodeId; // Which mesh node finally delivered it
-
-    @Column(nullable = false)
-    private int hopCount; // How many devices it passed through
+    private String packetHash;
 
     @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private TransactionStatus status;
+
+    // Payment fields: unknown (null) until the packet is decrypted.
+    @Column(length = 100)
+    private String senderVpa;
+
+    @Column(length = 100)
+    private String receiverVpa;
+
+    @Column(precision = 19, scale = 2)
+    private BigDecimal amount;
+
+    private Instant signedAt;
+
     @Column(nullable = false)
-    private Status status;
+    private Instant receivedAt;
 
-    public enum Status { SETTLED, REJECTED }
+    @Column(nullable = false)
+    private Instant updatedAt;
 
-    public Transaction() {}
+    private Instant completedAt;
+
+    @Column(nullable = false, length = 100)
+    private String bridgeNodeId;
+
+    @Column(nullable = false)
+    private int hopCount;
+
+    @Column(length = 100)
+    private String failureReason;
+
+    @Version // two workers can never both move the same transaction from the same state
+    private Long version;
+
+    @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+    @JoinColumn(name = "transaction_id", nullable = false, updatable = false)
+    @OrderBy("id ASC")
+    private List<TransactionEvent> history = new ArrayList<>();
+
+    protected Transaction() {} // for JPA
+
+    /** A packet has just arrived from a bridge node. */
+    public static Transaction received(String packetHash, String bridgeNodeId, int hopCount) {
+        Instant now = Instant.now();
+        Transaction tx = new Transaction();
+        tx.packetHash = packetHash;
+        tx.bridgeNodeId = bridgeNodeId;
+        tx.hopCount = hopCount;
+        tx.status = TransactionStatus.RECEIVED;
+        tx.receivedAt = now;
+        tx.updatedAt = now;
+        tx.history.add(new TransactionEvent(null, TransactionStatus.RECEIVED, null, now));
+        return tx;
+    }
+
+    /** Record the decrypted payment details and move RECEIVED -> DECRYPTED. */
+    public void markDecrypted(PaymentInstruction instruction) {
+        this.senderVpa = instruction.getSenderVpa();
+        this.receiverVpa = instruction.getReceiverVpa();
+        this.amount = instruction.getAmount();
+        this.signedAt = Instant.ofEpochMilli(instruction.getSignedAt());
+        transitionTo(TransactionStatus.DECRYPTED, null);
+    }
+
+    /**
+     * The only way to change status. Throws if the move is not allowed by the
+     * state machine (for example SETTLED -> REJECTED).
+     */
+    public void transitionTo(TransactionStatus next, String reason) {
+        if (!status.canTransitionTo(next)) {
+            throw new IllegalStateTransitionException(id, status, next);
+        }
+        Instant now = Instant.now();
+        history.add(new TransactionEvent(status, next, reason, now));
+        this.status = next;
+        this.updatedAt = now;
+        if (next.isFinal()) {
+            this.completedAt = now;
+        }
+        if (next == TransactionStatus.REJECTED || next == TransactionStatus.FAILED) {
+            this.failureReason = reason;
+        }
+    }
 
     public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
-
     public String getPacketHash() { return packetHash; }
-    public void setPacketHash(String packetHash) { this.packetHash = packetHash; }
-
+    public TransactionStatus getStatus() { return status; }
     public String getSenderVpa() { return senderVpa; }
-    public void setSenderVpa(String senderVpa) { this.senderVpa = senderVpa; }
-
     public String getReceiverVpa() { return receiverVpa; }
-    public void setReceiverVpa(String receiverVpa) { this.receiverVpa = receiverVpa; }
-
     public BigDecimal getAmount() { return amount; }
-    public void setAmount(BigDecimal amount) { this.amount = amount; }
-
     public Instant getSignedAt() { return signedAt; }
-    public void setSignedAt(Instant signedAt) { this.signedAt = signedAt; }
-
-    public Instant getSettledAt() { return settledAt; }
-    public void setSettledAt(Instant settledAt) { this.settledAt = settledAt; }
-
+    public Instant getReceivedAt() { return receivedAt; }
+    public Instant getUpdatedAt() { return updatedAt; }
+    public Instant getCompletedAt() { return completedAt; }
     public String getBridgeNodeId() { return bridgeNodeId; }
-    public void setBridgeNodeId(String bridgeNodeId) { this.bridgeNodeId = bridgeNodeId; }
-
     public int getHopCount() { return hopCount; }
-    public void setHopCount(int hopCount) { this.hopCount = hopCount; }
-
-    public Status getStatus() { return status; }
-    public void setStatus(Status status) { this.status = status; }
+    public String getFailureReason() { return failureReason; }
+    public Long getVersion() { return version; }
+    public List<TransactionEvent> getHistory() { return Collections.unmodifiableList(history); }
 }

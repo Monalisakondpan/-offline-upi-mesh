@@ -13,11 +13,14 @@ import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.spec.MGF1ParameterSpec;
 import java.util.Base64;
+import java.util.HexFormat;
 
 /**
  * Hybrid encryption — the same pattern used by TLS, PGP, Signal, etc.
@@ -132,13 +135,16 @@ public class HybridCryptoService {
      * but cannot forge a valid ciphertext for a different payload. Two delivered
      * copies of the same packet have identical ciphertexts, hence identical hashes.
      */
-    public String hashCiphertext(String base64Ciphertext) throws Exception {
-        MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
-        byte[] hash = sha256.digest(base64Ciphertext.getBytes());
-        StringBuilder hex = new StringBuilder();
-        for (byte b : hash) {
-            hex.append(String.format("%02x", b));
+    public String hashCiphertext(String base64Ciphertext) {
+        return sha256Hex(base64Ciphertext.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    /** Lower-case hex SHA-256. SHA-256 is guaranteed to exist on every JVM. */
+    public static String sha256Hex(byte[] data) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 not available", e);
         }
-        return hex.toString();
     }
 }

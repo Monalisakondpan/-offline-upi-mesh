@@ -6,12 +6,14 @@ import com.demo.upimesh.model.MeshPacket;
 import com.demo.upimesh.model.PaymentInstruction;
 import com.demo.upimesh.model.AccountRepository;
 import com.demo.upimesh.service.BridgeIngestionService;
+import com.demo.upimesh.service.BridgeIngestionService.Outcome;
 import com.demo.upimesh.service.DemoService;
 import com.demo.upimesh.service.IdempotencyService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.concurrent.*;
@@ -24,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * scenario the user explicitly cared about.
  */
 @SpringBootTest
+@ActiveProfiles("test")
 class IdempotencyConcurrencyTest {
 
     @Autowired private DemoService demoService;
@@ -60,8 +63,8 @@ class IdempotencyConcurrencyTest {
                 try {
                     start.await();
                     BridgeIngestionService.IngestResult r = bridge.ingest(packet, node, 3);
-                    if ("SETTLED".equals(r.outcome())) settled.incrementAndGet();
-                    else if ("DUPLICATE_DROPPED".equals(r.outcome())) duplicates.incrementAndGet();
+                    if (r.outcome() == Outcome.SETTLED) settled.incrementAndGet();
+                    else if (r.outcome() == Outcome.DUPLICATE_DROPPED) duplicates.incrementAndGet();
                 } catch (Exception e) { throw new RuntimeException(e); }
             });
         }
@@ -91,7 +94,8 @@ class IdempotencyConcurrencyTest {
         packet.setCiphertext(new String(chars));
 
         BridgeIngestionService.IngestResult r = bridge.ingest(packet, "bridge-x", 1);
-        assertEquals("INVALID", r.outcome());
+        assertEquals(Outcome.INVALID, r.outcome());
+        assertEquals("decryption_failed", r.reason());
     }
 
     @Test

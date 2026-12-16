@@ -3,7 +3,9 @@ package com.demo.upimesh.controller;
 import com.demo.upimesh.crypto.ServerKeyHolder;
 import com.demo.upimesh.model.*;
 import com.demo.upimesh.service.*;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -28,7 +30,7 @@ public class ApiController {
     @Autowired private MeshSimulatorService mesh;
     @Autowired private BridgeIngestionService bridge;
     @Autowired private AccountRepository accountRepo;
-    @Autowired private TransactionRepository txRepo;
+    @Autowired private LedgerService ledger;
     @Autowired private IdempotencyService idempotency;
 
     // ------------------------------------------------------------------ key
@@ -125,7 +127,7 @@ public class ApiController {
                 results.add(Map.of(
                         "bridgeNode", up.bridgeNodeId(),
                         "packetId", up.packet().getPacketId().substring(0, 8),
-                        "outcome", r.outcome(),
+                        "outcome", r.outcome().name(),
                         "reason", r.reason() == null ? "" : r.reason(),
                         "transactionId", r.transactionId() == null ? -1 : r.transactionId()
                 ));
@@ -154,7 +156,7 @@ public class ApiController {
      */
     @PostMapping("/bridge/ingest")
     public ResponseEntity<?> ingest(
-            @RequestBody MeshPacket packet,
+            @Valid @RequestBody MeshPacket packet,
             @RequestHeader(value = "X-Bridge-Node-Id", defaultValue = "unknown") String bridgeNodeId,
             @RequestHeader(value = "X-Hop-Count", defaultValue = "0") int hopCount) {
 
@@ -166,11 +168,17 @@ public class ApiController {
 
     @GetMapping("/accounts")
     public List<Account> listAccounts() {
-        return accountRepo.findAll();
+        return accountRepo.findAll(Sort.by("vpa"));
     }
 
+    /** Latest 20 transactions, each with its full state history. */
     @GetMapping("/transactions")
-    public List<Transaction> listTransactions() {
-        return txRepo.findTop20ByOrderByIdDesc();
+    public List<TransactionView> listTransactions() {
+        return ledger.recent();
+    }
+
+    @GetMapping("/transactions/{id}")
+    public ResponseEntity<TransactionView> getTransaction(@PathVariable long id) {
+        return ResponseEntity.of(ledger.find(id));
     }
 }

@@ -13,9 +13,10 @@ import java.math.BigDecimal;
 public class Account {
 
     @Id
+    @Column(length = 100)
     private String vpa; // Virtual Payment Address, e.g. "alice@demo"
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 100)
     private String holderName;
 
     @Column(nullable = false, precision = 19, scale = 2)

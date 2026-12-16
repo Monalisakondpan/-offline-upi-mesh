@@ -1,0 +1,31 @@
+# Local infrastructure for development.
+#   Start:  docker compose up -d
+#   Stop:   docker compose down          (data is kept in the named volume)
+#   Wipe:   docker compose down -v       (deletes all data)
+#
+# Postgres is exposed on host port 5434 so it does not clash with a
+# natively installed Postgres (5432) or other local stacks (5433).
+# The pgvector image is plain Postgres 17 plus the vector extension we will
+# use later for RAG; nothing else changes.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: upimesh-postgres
+    environment:
+      POSTGRES_DB: upimesh
+      POSTGRES_USER: upimesh
+      POSTGRES_PASSWORD: upimesh   # local dev only
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U upimesh -d upimesh"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pgdata:

@@ -54,8 +54,13 @@
         th { color: #8b949e; font-weight: 600; font-size: 12px; text-transform: uppercase; }
         .status-SETTLED { color: #56d364; font-weight: 600; }
         .status-REJECTED { color: #f85149; font-weight: 600; }
+        .status-FAILED { color: #db61a2; font-weight: 600; }
+        .status-RECEIVED, .status-DECRYPTED { color: #58a6ff; font-weight: 600; }
         .status-DUPLICATE_DROPPED { color: #d29922; font-weight: 600; }
         .status-INVALID { color: #f85149; font-weight: 600; }
+        .status-ERROR { color: #d29922; font-weight: 600; }
+        .history { font-family: 'Consolas', monospace; font-size: 11px; color: #8b949e; }
+        .reason { font-size: 11px; color: #8b949e; display: block; }
         #log {
             background: #010409; color: #7ee787; padding: 12px; border-radius: 6px;
             font-family: 'Consolas', 'Monaco', monospace; font-size: 12px;
@@ -91,6 +96,7 @@
                 <option>alice@demo</option>
                 <option>bob@demo</option>
                 <option>carol@demo</option>
+                <option>dave@demo</option>
             </select>
             →
             <select id="receiverVpa">
@@ -141,7 +147,7 @@
         <table id="tx-table">
             <thead><tr>
                 <th>ID</th><th>From</th><th>To</th><th>Amount</th>
-                <th>Status</th><th>Bridge</th><th>Hops</th><th>Settled</th>
+                <th>Status</th><th>History</th><th>Bridge</th><th>Hops</th><th>Received</th>
             </tr></thead>
             <tbody></tbody>
         </table>
@@ -154,6 +160,17 @@
 </div>
 
 <script>
+// Everything shown comes from packets that strangers' phones carried; never
+// insert it into the page as raw HTML.
+function esc(value) {
+    return String(value ?? '—').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[c]);
+}
+function money(value) {
+    return value == null ? '—' : '₹' + parseFloat(value).toFixed(2);
+}
+
 function log(msg) {
     const el = document.getElementById('log');
     el.textContent = '[' + new Date().toLocaleTimeString() + '] ' + msg + '\n' + el.textContent;
@@ -165,12 +182,12 @@ async function refresh() {
     const devicesDiv = document.getElementById('devices');
     devicesDiv.innerHTML = m.devices.map(d => `
         <div class="device ${d.hasInternet ? 'bridge' : 'offline'}">
-            <strong>${d.deviceId}</strong>
+            <strong>${esc(d.deviceId)}</strong>
             <span class="badge ${d.hasInternet ? 'badge-online' : 'badge-offline'}">
                 ${d.hasInternet ? '🌐 4G' : '🚫 OFFLINE'}
             </span>
             <span class="small">holding ${d.packetCount} packet(s)</span>
-            <div>${d.packetIds.map(id => `<span class="packet-id">${id}</span>`).join('')}</div>
+            <div>${d.packetIds.map(id => `<span class="packet-id">${esc(id)}</span>`).join('')}</div>
         </div>
     `).join('');
     document.getElementById('cacheInfo').textContent =
@@ -179,19 +196,21 @@ async function refresh() {
     // Accounts
     const accs = await fetch('/api/accounts').then(r => r.json());
     document.querySelector('#accounts-table tbody').innerHTML = accs.map(a => `
-        <tr><td>${a.vpa}</td><td>${a.holderName}</td>
-            <td class="balance">₹${parseFloat(a.balance).toFixed(2)}</td></tr>
+        <tr><td>${esc(a.vpa)}</td><td>${esc(a.holderName)}</td>
+            <td class="balance">${money(a.balance)}</td></tr>
     `).join('');
 
     // Transactions
     const txs = await fetch('/api/transactions').then(r => r.json());
     document.querySelector('#tx-table tbody').innerHTML = txs.map(t => `
         <tr>
-            <td>${t.id}</td><td>${t.senderVpa}</td><td>${t.receiverVpa}</td>
-            <td class="balance">₹${parseFloat(t.amount).toFixed(2)}</td>
-            <td class="status-${t.status}">${t.status}</td>
-            <td>${t.bridgeNodeId}</td><td>${t.hopCount}</td>
-            <td class="small">${new Date(t.settledAt).toLocaleTimeString()}</td>
+            <td>${esc(t.id)}</td><td>${esc(t.senderVpa)}</td><td>${esc(t.receiverVpa)}</td>
+            <td class="balance">${money(t.amount)}</td>
+            <td class="status-${esc(t.status)}">${esc(t.status)}
+                ${t.failureReason ? `<span class="reason">${esc(t.failureReason)}</span>` : ''}</td>
+            <td class="history">${t.history.map(e => esc(e.to)).join(' → ')}</td>
+            <td>${esc(t.bridgeNodeId)}</td><td>${esc(t.hopCount)}</td>
+            <td class="small">${new Date(t.receivedAt).toLocaleTimeString()}</td>
         </tr>
     `).join('');
 }
