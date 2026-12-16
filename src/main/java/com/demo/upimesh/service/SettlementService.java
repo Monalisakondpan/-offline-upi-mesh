@@ -10,7 +10,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -24,9 +25,20 @@ import java.util.Optional;
  *
  * Runs in one database transaction: the debit, the credit, the PIN-attempt
  * counter and the DECRYPTED -> SETTLED/REJECTED transition are committed
- * together or not at all. The @Version columns on Account and Transaction give
- * optimistic locking: if anything else changed those rows in the meantime,
- * the commit fails instead of silently overwriting a balance.
+ * together or not at all.
+ *
+ * Locking: both account rows are locked with SELECT ... FOR UPDATE before any
+ * check, always in alphabetical VPA order. Payments touching the same account
+ * therefore wait their turn instead of failing, and two opposite payments
+ * (A->B and B->A) cannot deadlock, because both lock A first. Under load
+ * (docs/load-testing.md) optimistic locking alone lost ~15% of payments to
+ * exhausted retries on "hot" accounts. The @Version columns stay as a
+ * last line of defence against lost updates.
+ *
+ * The PIN is checked with BCrypt (deliberately slow, ~60 ms) BEFORE the
+ * transaction starts, so no row lock or database connection is held while it
+ * runs. With the check inside the lock, four busy accounts capped the whole
+ * system at ~25 payments/s.
  */
 @Service
 public class SettlementService {
@@ -41,15 +53,18 @@ public class SettlementService {
     private final PasswordEncoder passwordEncoder;
     private final AccountService accountService;
     private final int maxPinAttempts;
+    private final TransactionTemplate inTransaction;
 
     public SettlementService(AccountRepository accounts, TransactionRepository transactions,
                              PasswordEncoder passwordEncoder, AccountService accountService,
-                             SecurityProperties securityProperties) {
+                             SecurityProperties securityProperties,
+                             PlatformTransactionManager transactionManager) {
         this.accounts = accounts;
         this.transactions = transactions;
         this.passwordEncoder = passwordEncoder;
         this.accountService = accountService;
         this.maxPinAttempts = securityProperties.maxPinAttempts();
+        this.inTransaction = new TransactionTemplate(transactionManager);
     }
 
     /**
@@ -57,13 +72,32 @@ public class SettlementService {
      *                It is checked here and never stored.
      * @return the transaction in its final state: SETTLED or REJECTED.
      */
-    @Transactional
     public Transaction settle(long txId, String pinHash) {
+        // 1. Slow part, no transaction: is the PIN right? (Lockout state is re-read under the lock.)
+        String senderVpa = transactions.findById(txId)
+                .orElseThrow(() -> new IllegalStateException("Transaction " + txId + " not found"))
+                .getSenderVpa();
+        boolean pinOk = pinHash != null && accounts.findPinHash(senderVpa)
+                .map(stored -> passwordEncoder.matches(pinHash, stored))
+                .orElse(false);
+
+        // 2. Fast part: lock the two accounts, check, move the money, commit.
+        return inTransaction.execute(status -> settleLocked(txId, pinOk));
+    }
+
+    private Transaction settleLocked(long txId, boolean pinOk) {
         Transaction tx = transactions.findById(txId)
                 .orElseThrow(() -> new IllegalStateException("Transaction " + txId + " not found"));
 
-        Optional<Account> sender = accounts.findById(tx.getSenderVpa());
-        Optional<Account> receiver = accounts.findById(tx.getReceiverVpa());
+        Optional<Account> sender;
+        Optional<Account> receiver;
+        if (tx.getSenderVpa().compareTo(tx.getReceiverVpa()) <= 0) {
+            sender = accounts.lockByVpa(tx.getSenderVpa());
+            receiver = accounts.lockByVpa(tx.getReceiverVpa());
+        } else {
+            receiver = accounts.lockByVpa(tx.getReceiverVpa());
+            sender = accounts.lockByVpa(tx.getSenderVpa());
+        }
         BigDecimal amount = tx.getAmount();
 
         String rejection = null;
@@ -71,7 +105,7 @@ public class SettlementService {
             rejection = "unknown_sender";
         } else if (sender.get().isPinLocked()) {
             rejection = "pin_locked";
-        } else if (!pinMatches(sender.get(), pinHash)) {
+        } else if (!pinOk) {
             sender.get().recordWrongPin(maxPinAttempts);
             rejection = sender.get().isPinLocked() ? "invalid_pin_now_locked" : "invalid_pin";
         } else if (receiver.isEmpty()) {
@@ -107,9 +141,5 @@ public class SettlementService {
         log.info("SETTLED tx {}: ₹{} from {} to {} (bridge={}, hops={})",
                 tx.getId(), amount, from.getVpa(), to.getVpa(), tx.getBridgeNodeId(), tx.getHopCount());
         return tx;
-    }
-
-    private boolean pinMatches(Account account, String pinHash) {
-        return pinHash != null && passwordEncoder.matches(pinHash, account.getPinHash());
     }
 }
