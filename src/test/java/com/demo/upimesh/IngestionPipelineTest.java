@@ -16,7 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.test.context.ActiveProfiles;
 
@@ -45,7 +45,7 @@ class IngestionPipelineTest {
     @Autowired private IdempotencyService idempotency;
     @Autowired private LedgerService ledger;
     @Autowired private AccountRepository accounts;
-    @SpyBean private SettlementService settlement;
+    @MockitoSpyBean private SettlementService settlement;
 
     @BeforeEach
     void clearCache() {
