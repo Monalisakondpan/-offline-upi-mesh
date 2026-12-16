@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/root/.m2 \
  && java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination extracted
 
 # --------------------------------------------------------------- 2. runtime
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 
 # Fixed numeric ids: Kubernetes can then check "not root" (runAsNonRoot) and
 # give this group read access to mounted Secrets (fsGroup: 10001).
