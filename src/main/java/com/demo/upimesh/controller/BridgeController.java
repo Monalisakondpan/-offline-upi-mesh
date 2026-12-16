@@ -41,6 +41,10 @@ public class BridgeController {
             @Valid @RequestBody MeshPacket packet,
             @RequestHeader(value = "X-Bridge-Node-Id", defaultValue = "unknown") String bridgeNodeId,
             @RequestHeader(value = "X-Hop-Count", defaultValue = "0") int hopCount) {
-        return ResponseEntity.ok(bridge.ingest(packet, bridgeNodeId, hopCount));
+        BridgeIngestionService.IngestResult result = bridge.ingest(packet, bridgeNodeId, hopCount);
+        // 202 Accepted: recorded and queued; the result is pushed to sender and receiver.
+        return result.outcome() == BridgeIngestionService.Outcome.ACCEPTED
+                ? ResponseEntity.accepted().body(result)
+                : ResponseEntity.ok(result);
     }
 }

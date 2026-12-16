@@ -52,6 +52,7 @@ import java.nio.charset.StandardCharsets;
  * | Who                 | May                                                         |
  * |---------------------|-------------------------------------------------------------|
  * | anyone              | dashboard page, POST /api/auth/login, GET /api/server-key   |
+ * | logged-in (STOMP)   | live updates over /ws: own payments; ADMIN: all payments    |
  * | USER                | send money from THEIR OWN account, see their own history    |
  * | any logged-in user  | act as a bridge (upload packets), drive the mesh simulator  |
  * | ADMIN               | see all accounts and transactions, unlock PINs, reset mesh  |
@@ -78,6 +79,11 @@ public class SecurityConfig {
             .formLogin(AbstractHttpConfigurer::disable)
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET, "/", "/favicon.ico", "/error").permitAll()
+                // STOMP client library, served from a local webjar (works offline, no CDN)
+                .requestMatchers(HttpMethod.GET, "/webjars/**").permitAll()
+                // WebSocket handshake. The JWT is checked in the STOMP CONNECT frame
+                // (StompAuthInterceptor): browsers cannot add headers to the handshake.
+                .requestMatchers(HttpMethod.GET, "/ws").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/server-key").permitAll()
                 // Health and metrics are served on the separate management port (9081),

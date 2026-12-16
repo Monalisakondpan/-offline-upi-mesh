@@ -86,8 +86,13 @@ public class SettlementService {
     }
 
     private Transaction settleLocked(long txId, boolean pinOk) {
-        Transaction tx = transactions.findById(txId)
+        // Lock the transaction row first: a queue message delivered twice is settled once.
+        Transaction tx = transactions.lockById(txId)
                 .orElseThrow(() -> new IllegalStateException("Transaction " + txId + " not found"));
+        if (tx.getStatus().isFinal()) {
+            log.info("tx {} already {}; duplicate delivery ignored", txId, tx.getStatus());
+            return tx;
+        }
 
         Optional<Account> sender;
         Optional<Account> receiver;

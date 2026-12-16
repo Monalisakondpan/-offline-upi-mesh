@@ -20,6 +20,7 @@ import java.time.Duration;
  * | PINs locked after too many wrong tries  | upi_pin_lockouts_total                       |
  * | logins                                  | upi_auth_logins_total{result}                |
  * | requests refused by a rate limit        | upi_ratelimit_rejected_total{group}          |
+ * | received -> final state (queue lag)     | upi_settlement_lag_seconds_bucket            |
  *
  * Tag values come from small fixed sets (outcome and reason codes, never
  * user ids or packet hashes), so the number of time series stays bounded.
@@ -60,6 +61,15 @@ public class PaymentMetrics {
                 .publishPercentileHistogram()
                 .register(registry)
                 .record(took);
+    }
+
+    /** Time from a bridge delivering the packet to it reaching a final state. */
+    public void settlementLag(Duration lag) {
+        Timer.builder("upi.settlement.lag")
+                .description("From packet received to SETTLED/REJECTED/FAILED (includes time in the queue)")
+                .publishPercentileHistogram()
+                .register(registry)
+                .record(lag);
     }
 
     public void settled(BigDecimal amount) {
