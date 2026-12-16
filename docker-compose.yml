@@ -162,7 +162,7 @@ services:
   # API gateway + load balancer. The only service with a host port.
   gateway:
     profiles: ["app"]
-    image: nginxinc/nginx-unprivileged:1.29-alpine
+    image: nginxinc/nginx-unprivileged:1.31-alpine
     container_name: upimesh-gateway
     depends_on:
       payment-service:      { condition: service_healthy }
