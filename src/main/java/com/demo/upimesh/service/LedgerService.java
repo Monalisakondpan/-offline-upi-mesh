@@ -64,6 +64,12 @@ public class LedgerService {
         return transactions.findTop20ByOrderByIdDesc().stream().map(TransactionView::from).toList();
     }
 
+    /** Has this packet reached the backend (in any state)? */
+    @Transactional(readOnly = true)
+    public boolean isRecorded(String packetHash) {
+        return transactions.existsByPacketHash(packetHash);
+    }
+
     @Transactional(readOnly = true)
     public Optional<TransactionView> find(long txId) {
         return transactions.findById(txId).map(TransactionView::from);

@@ -8,4 +8,5 @@ import java.util.Optional;
 public interface TransactionRepository extends JpaRepository<Transaction, Long> {
     List<Transaction> findTop20ByOrderByIdDesc();
     Optional<Transaction> findByPacketHash(String packetHash);
+    boolean existsByPacketHash(String packetHash);
 }

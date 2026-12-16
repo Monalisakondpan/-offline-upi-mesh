@@ -159,6 +159,12 @@
 
     <div class="card" style="margin-top: 16px">
         <h2>📜 Transaction Ledger</h2>
+        <p class="small" style="margin-top: 0">
+            ℹ️ This is the bank's record. A payment appears here only after a bridge phone
+            uploads it (step 3). Payments still travelling through the mesh are shown
+            under 📱 Mesh Devices.
+            <span id="pendingNote" style="color: #d29922; font-weight: 600"></span>
+        </p>
         <table id="tx-table">
             <thead><tr>
                 <th>ID</th><th>From</th><th>To</th><th>Amount</th>
@@ -205,6 +211,8 @@ async function refresh() {
             <div>${d.packetIds.map(id => `<span class="packet-id">${esc(id)}</span>`).join('')}</div>
         </div>
     `).join('');
+    document.getElementById('pendingNote').textContent = m.notYetAtBank === 0 ? '' :
+        `Right now ${m.notYetAtBank} payment(s) are still in the mesh and not yet at the bank.`;
     document.getElementById('cacheInfo').textContent =
         `Idempotency cache size: ${m.idempotencyCacheSize}`;
 

@@ -1,5 +1,6 @@
 package com.demo.upimesh.controller;
 
+import com.demo.upimesh.crypto.HybridCryptoService;
 import com.demo.upimesh.crypto.ServerKeyHolder;
 import com.demo.upimesh.model.*;
 import com.demo.upimesh.service.*;
@@ -26,6 +27,7 @@ import java.util.*;
 public class ApiController {
 
     @Autowired private ServerKeyHolder serverKey;
+    @Autowired private HybridCryptoService crypto;
     @Autowired private DemoService demo;
     @Autowired private MeshSimulatorService mesh;
     @Autowired private BridgeIngestionService bridge;
@@ -91,8 +93,18 @@ public class ApiController {
                             .toList()
             ));
         }
+        // Phones keep their copies after a bridge uploads, so "held by a phone"
+        // does not mean "unknown to the bank". Count only packets the ledger lacks.
+        long notYetAtBank = mesh.getDevices().stream()
+                .flatMap(d -> d.getHeldPackets().stream())
+                .map(MeshPacket::getCiphertext)
+                .distinct()
+                .filter(ct -> !ledger.isRecorded(crypto.hashCiphertext(ct)))
+                .count();
+
         return Map.of(
                 "devices", deviceData,
+                "notYetAtBank", notYetAtBank,
                 "idempotencyCacheSize", idempotency.size()
         );
     }
