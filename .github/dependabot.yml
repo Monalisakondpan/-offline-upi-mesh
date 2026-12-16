@@ -17,7 +17,7 @@ updates:
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: monthly }
-  - package-ecosystem: kubernetes          # image tags in k8s/*.yaml
+  - package-ecosystem: docker              # image tags in the Kubernetes manifests
     directory: /k8s
     schedule: { interval: monthly }
   - package-ecosystem: github-actions
