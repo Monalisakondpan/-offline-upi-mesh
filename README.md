@@ -1,5 +1,7 @@
 # UPI Offline Mesh — Demo
 
+[![CI](https://github.com/Monalisakondpan/upi-offline-mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/Monalisakondpan/upi-offline-mesh/actions/workflows/ci.yml)
+
 A Spring Boot backend that demonstrates **offline UPI payments routed through a Bluetooth-style mesh network**. You're in a basement with zero connectivity. You send your friend ₹500. Your phone encrypts the payment, broadcasts it to nearby phones, and the packet hops device-to-device until *some* phone walks outside, gets 4G, and silently uploads it to this backend. The backend decrypts, deduplicates, and settles.
 
 This repo is the **server side** of that system, plus a software simulator of the mesh so you can demo the whole flow on a single laptop without any real Bluetooth hardware.
@@ -31,8 +33,11 @@ The system shows three things working end to end:
 
 Around that core sits a production-style backend: JWT login with USER/ADMIN roles, UPI PIN
 verification with lockout, Redis-backed rate limiting, idempotency and caching, PostgreSQL
-with Flyway migrations, and a payment state machine. See [docs/security.md](docs/security.md)
-and [docs/indexing.md](docs/indexing.md).
+with Flyway migrations, and a payment state machine. It ships as a Docker image through a
+GitHub Actions pipeline, is monitored with Prometheus and Grafana, and is load-tested with k6
+at 100 encrypted payments/s. See [docs/security.md](docs/security.md),
+[docs/indexing.md](docs/indexing.md), [docs/monitoring.md](docs/monitoring.md),
+[docs/ci-cd.md](docs/ci-cd.md) and [docs/load-testing.md](docs/load-testing.md).
 
 You'll see all of it in the dashboard.
 
@@ -42,11 +47,30 @@ You'll see all of it in the dashboard.
 
 ### Prerequisites
 
-- **JDK 17 or newer** installed and on PATH (or `JAVA_HOME` set). Check with `java -version`.
+- **JDK 21** installed and on PATH (or `JAVA_HOME` set). Check with `java -version`. Not needed for the all-in-Docker option below.
 - **Docker Desktop** running (it hosts PostgreSQL and Redis). No Docker account needed.
 - No Maven install needed (the wrapper handles it).
 
-### Start the database
+### Option A: everything in Docker (one command)
+
+```cmd
+docker compose --profile app --profile monitoring up -d --build
+```
+
+Builds the app image and starts the app, PostgreSQL, Redis, Prometheus and Grafana.
+
+| Service | URL |
+|---|---|
+| Dashboard | http://localhost:8080 |
+| Grafana (live metrics) | http://localhost:3001 (view without login; `admin`/`admin` to edit) |
+| Prometheus (metrics, alerts) | http://localhost:9091 |
+
+If port 8080 is taken, set another one: `APP_PORT=8088` (PowerShell: `$env:APP_PORT=8088` before the command).
+Stop with `docker compose --profile app --profile monitoring down`. See [docs/monitoring.md](docs/monitoring.md).
+
+### Option B: app from source, databases in Docker
+
+#### Start the database
 
 ```cmd
 docker compose up -d
@@ -101,10 +125,10 @@ Tip: open a second browser window (or a private window) to be logged in as two p
 ### Run the tests
 
 ```cmd
-mvnw.cmd test
+mvnw.cmd verify
 ```
 
-Tests use an in-memory H2 database in PostgreSQL mode with the same Flyway migrations, so they need no Docker. The interesting one is `IdempotencyConcurrencyTest` — it fires three threads delivering the same packet simultaneously and asserts that exactly one settles.
+Runs all tests and the coverage gate (JaCoCo, at least 70% of lines; currently ~91%). Most tests use H2 in PostgreSQL mode with the same Flyway migrations. With Docker running, Testcontainers also starts a **real PostgreSQL 17 and Redis 7** for the integration tests. The report is at `target/site/jacoco/index.html`.
 
 ---
 
@@ -302,13 +326,23 @@ See `BridgeIngestionService.java` for the freshness check.
 
 ```
 upi-offline-mesh/
-├── pom.xml                                  Maven build, Spring Boot 3.5, Java 17
+├── pom.xml                                  Maven build, Spring Boot 3.5, Java 21, JaCoCo gate
 ├── mvnw, mvnw.cmd                           Maven wrapper (no install needed)
-├── docker-compose.yml                       PostgreSQL 17 (pgvector image) :5434, Redis 7 :6380
+├── Dockerfile                               Multi-stage, layered, non-root image with healthcheck
+├── docker-compose.yml                       PostgreSQL 17 :5434, Redis 7 :6380; profiles: app, monitoring
+├── .github/workflows/ci.yml                 CI/CD: test → image (ghcr.io, Trivy) → smoke + k6
+├── .github/dependabot.yml                   Weekly dependency update PRs
+├── monitoring/prometheus/                   Scrape config + 7 alert rules
+├── monitoring/grafana/                      Provisioned data source + "UPI Offline Mesh" dashboard
+├── loadtest/payments.js                     k6: phones encrypt payments, bridges upload them
 ├── README.md                                this file
 ├── docs/security.md                         Auth, roles, PIN, rate limiting, Redis, caching
 ├── docs/indexing.md                         Why each index exists + measured speed-ups
+├── docs/monitoring.md                       Metrics, dashboard, alerts, health checks, JSON logs
+├── docs/ci-cd.md                            Pipeline stages, image design, supply chain
+├── docs/load-testing.md                     Results, and the two bugs the load test found
 ├── scripts/index-benchmark.sql              500k-row EXPLAIN ANALYZE benchmark (rolled back)
+├── scripts/gen-grafana-dashboard.py         Generates the Grafana dashboard JSON
 └── src/main/
     ├── resources/
     │   ├── application.properties           PostgreSQL, Redis, JWT, rate limits, TTLs, key dir
@@ -344,7 +378,7 @@ upi-offline-mesh/
         │   ├── AccountService.java          Cached account reads, evict-after-commit, PIN unlock
         │   ├── LedgerService.java           Persists each state change in its own DB transaction
         │   ├── PaymentInstructionValidator  Rejects malformed decrypted input (bad VPAs, amounts)
-        │   ├── SettlementService.java       @Transactional PIN check + business rules + debit/credit
+        │   ├── SettlementService.java       PIN check, then row locks (fixed order) + rules + debit/credit
         │   └── BridgeIngestionService.java  THE pipeline: hash → claim → open → decrypt → validate → freshness → settle
         │
         ├── security/                        ── Who are you, what may you do
@@ -362,6 +396,9 @@ upi-offline-mesh/
         │   ├── ApiExceptionHandler.java     Consistent JSON errors
         │   └── DashboardController.java     Serves the dashboard HTML at /
         │
+        ├── observability/
+        │   └── PaymentMetrics.java          Business metrics for Prometheus (outcomes, ₹, latency, 429s)
+        │
         └── config/
             └── AppConfig.java               Scheduling, caching, Redis cache serialisation
 
@@ -370,6 +407,8 @@ src/test/java/com/demo/upimesh/
 ├── IngestionPipelineTest.java               Every outcome, replay after restart, retry after failure
 ├── PinAndCacheTest.java                     PIN lockout + admin unlock; cache evicted after settlement
 ├── RedisIntegrationTest.java                Real Redis via Testcontainers
+├── PostgresIntegrationTest.java             Real PostgreSQL 17: migrations, indexes, hot-account concurrency
+├── MetricsTest.java                         Counters move; /actuator/prometheus exports them
 ├── security/SecurityTest.java               Login, tokens, logout, every role rule
 ├── security/RateLimitTest.java              4th login attempt in a minute gets 429
 ├── model/TransactionStatusTest.java         State machine unit tests
@@ -450,7 +489,7 @@ Run all tests:
 mvnw.cmd test
 ```
 
-47 tests. The Redis test starts a real Redis in Docker via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Highlights:
+55 tests, plus a k6 load test ([docs/load-testing.md](docs/load-testing.md)). `PostgresIntegrationTest` and `RedisIntegrationTest` run against real PostgreSQL 17 and Redis 7 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
 
 - **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, simultaneous delivery. Asserts exactly one `SETTLED`, two `DUPLICATE_DROPPED`, and that the sender's balance changed by exactly the amount once.
 - **`tamperedCiphertextIsRejected`** / **`tamperedPacketIsStoredAsFailed`** — flip a byte in the ciphertext; the result is `INVALID` and a `RECEIVED → FAILED` row with nothing from the packet stored.
@@ -460,7 +499,9 @@ mvnw.cmd test
 - **`stalePacketIsFailedAfterDecryption`**, **`malformedVpaIsFailedBeforeAnythingIsStored`**, **`unknownReceiverIsRejected`**, **`amountAboveUpiLimitIsRejected`**.
 - **`TransactionStatusTest`** — every allowed and forbidden state transition.
 - **`ServerKeyHolderTest`** — the keypair is identical after a restart.
-- **`concurrentPaymentsFromSameSenderAllSettle`** — optimistic-lock conflicts are retried on fresh data; no payment is lost.
+- **`concurrentPaymentsFromSameSenderAllSettle`** — concurrent payments from one sender all settle; no payment is lost.
+- **`hotAccountsUnderConcurrencyAllSettleWithoutDeadlock`** — 40 simultaneous payments among 4 accounts in both directions on real PostgreSQL: all settle, no deadlock, total money unchanged. Written after the load test exposed lost payments under optimistic locking.
+- **`MetricsTest`** — payment outcomes move the Prometheus counters, and `/actuator/prometheus` exports them.
 - **`SecurityTest`** — forged tokens, logout revocation, paying from someone else's account (403), probing others' transactions (404), admin-only endpoints.
 - **`wrongPinsLockTheAccountUntilAdminUnlocks`**, **`settlementEvictsCachedBalances`**, **`fourthLoginAttemptInAMinuteIsRateLimited`**.
 - **`RedisIntegrationTest`** — `SET NX EX` claims, 3 bridges at once through Redis, token bucket script, revoked-token TTL, cached JSON without the PIN hash.
@@ -482,7 +523,7 @@ This is a teaching demo. To make it production-grade you'd swap these things:
 | Bridges authenticate with a user JWT | Device attestation + signed bridge-node certificates |
 | Demo accounts, logins and PINs seeded by Flyway | Real KYC'd users; PIN verified by the issuing bank, not by us |
 | Per-user / per-IP token-bucket rate limits | Plus per-sender velocity checks and fraud scoring |
-| Logs to console | Structured logs to a SIEM, alerts on `INVALID` spikes |
+| JSON logs to stdout; Prometheus alerts listed in its UI | Logs shipped to a SIEM; Alertmanager pages on-call |
 
 The cryptography and idempotency code is essentially production-shaped. The infrastructure around it is what changes.
 
@@ -503,7 +544,7 @@ For a college / portfolio project: name the concept honestly as **"mesh-routed d
 
 ## Troubleshooting
 
-**`java: command not found`** — Install JDK 17+. On Windows, `winget install EclipseAdoptium.Temurin.17.JDK` or download from adoptium.net.
+**`java: command not found`** — Install JDK 21. On Windows, `winget install EclipseAdoptium.Temurin.21.JDK` or download from adoptium.net.
 
 **Port 8080 already in use** — Change `server.port` in `application.properties`.
 
