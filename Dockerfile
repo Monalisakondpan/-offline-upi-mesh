@@ -1,0 +1,49 @@
+#
+# Two-stage build:
+#   1. "build" compiles the app with Maven (JDK, Maven, sources: ~860 MB, thrown away).
+#   2. the final image holds only a Java runtime and the app, run as a non-root user.
+#
+# Build:  docker build -t upi-offline-mesh .
+# Run:    docker compose --profile app up -d   (needs PostgreSQL + Redis, see docker-compose.yml)
+
+# ---------------------------------------------------------------- 1. build
+FROM maven:3-eclipse-temurin-21 AS build
+WORKDIR /build
+
+COPY pom.xml .
+COPY src src
+# The cache mount keeps downloaded dependencies between builds (BuildKit).
+# Tests run in CI, not in the image build.
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -q -DskipTests -Djacoco.skip=true package \
+ && java -Djarmode=tools -jar target/upi-offline-mesh-*.jar extract --layers --launcher --destination extracted
+
+# --------------------------------------------------------------- 2. runtime
+FROM eclipse-temurin:21-jre-alpine
+
+RUN addgroup -S app && adduser -S app -G app \
+ && mkdir -p /app/keys && chown app:app /app/keys
+WORKDIR /app
+
+# Copied in order of how rarely they change, so a code-only change rebuilds
+# just the last, small layer and the ~100 MB of libraries stays cached.
+COPY --from=build /build/extracted/dependencies/ ./
+COPY --from=build /build/extracted/spring-boot-loader/ ./
+COPY --from=build /build/extracted/snapshot-dependencies/ ./
+COPY --from=build /build/extracted/application/ ./
+
+USER app
+
+# Size the heap from the container's memory limit; exit (and get restarted)
+# instead of limping on after running out of memory.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError" \
+    SPRING_PROFILES_ACTIVE=docker \
+    KEY_DIR=/app/keys
+
+# 8080: API + dashboard. 9081: health checks and metrics (internal only).
+EXPOSE 8080 9081
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=5 \
+    CMD wget -q -O /dev/null http://localhost:9081/actuator/health/liveness || exit 1
+
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]

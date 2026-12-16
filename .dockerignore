@@ -1,0 +1,13 @@
+# Only pom.xml and src/ are needed to build the image.
+.git
+.github
+.idea
+.vscode
+target
+keys
+docs
+scripts
+monitoring
+loadtest
+*.md
+.env

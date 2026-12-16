@@ -1,0 +1,56 @@
+# Alert rules. Firing alerts are listed at http://localhost:9091/alerts
+# (no Alertmanager here; in production it would route them to Slack, PagerDuty, etc.).
+groups:
+  - name: upi-mesh
+    rules:
+      - alert: UpiMeshDown
+        # Two scrape targets exist (docker and host); only one normally runs.
+        expr: sum(up{job="upi-mesh"}) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "No UPI mesh backend instance is reachable"
+
+      - alert: HighInvalidPacketRate
+        # Many tampered / malformed / stale packets: possible attack or a broken client.
+        expr: |
+          sum(rate(upi_ingest_total{outcome="INVALID"}[5m]))
+            / sum(rate(upi_ingest_total[5m])) > 0.2
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Over 20% of delivered packets are INVALID"
+
+      - alert: IngestionErrors
+        # ERROR means a temporary server-side failure (database, Redis).
+        expr: sum(increase(upi_ingest_total{outcome="ERROR"}[5m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Packets are failing with server errors"
+
+      - alert: SlowPaymentProcessing
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(upi_ingest_duration_seconds_bucket[5m]))) > 0.5
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "95th percentile packet processing time is above 500 ms"
+
+      - alert: LoginBruteForce
+        expr: sum(increase(upi_ratelimit_rejected_total{group="login"}[5m])) > 10
+        labels: { severity: warning }
+        annotations:
+          summary: "Many login attempts are being rate limited (password guessing?)"
+
+      - alert: PinLockoutSpike
+        expr: sum(increase(upi_pin_lockouts_total[15m])) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: "Several UPI PINs locked in 15 minutes (PIN guessing or lockout attack?)"
+
+      - alert: HttpServerErrors
+        expr: sum(rate(http_server_requests_seconds_count{application="upi-mesh", status=~"5.."}[5m])) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "The API is returning HTTP 5xx errors"

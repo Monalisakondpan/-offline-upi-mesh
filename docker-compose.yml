@@ -1,12 +1,17 @@
-# Local infrastructure for development.
-#   Start:  docker compose up -d
-#   Stop:   docker compose down          (data is kept in the named volume)
-#   Wipe:   docker compose down -v       (deletes all data)
+# Local stack.
 #
-# Postgres is exposed on host port 5434 so it does not clash with a
-# natively installed Postgres (5432) or other local stacks (5433).
-# The pgvector image is plain Postgres 17 plus the vector extension we will
-# use later for RAG; nothing else changes.
+#   docker compose up -d
+#       PostgreSQL + Redis only: run the app yourself with `mvnw spring-boot:run`.
+#
+#   docker compose --profile app --profile monitoring up -d --build
+#       Everything in containers: app, PostgreSQL, Redis, Prometheus, Grafana.
+#
+#   docker compose --profile app --profile monitoring down      stop (data kept)
+#   docker compose --profile app --profile monitoring down -v   stop and wipe all data
+#
+# Host ports (all bound to 127.0.0.1, so nothing is reachable from the network):
+#   8080 app · 5434 PostgreSQL · 6380 Redis · 9091 Prometheus · 3001 Grafana
+# They avoid the defaults (5432/5433/6379/9090/3000) used by other local stacks.
 
 services:
   postgres:
@@ -44,6 +49,78 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # ---------------------------------------------------------------- the app
+  app:
+    profiles: ["app"]
+    build: .
+    image: upi-offline-mesh:local
+    container_name: upimesh-app
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/upimesh
+      DB_USER: upimesh
+      DB_PASSWORD: upimesh
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      # Override in a git-ignored .env file: JWT_SECRET=<at least 32 random characters>
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      # Requests per minute. The load test raises these (docs/load-testing.md).
+      UPI_RATELIMIT_LOGINPERMINUTE: ${LOGIN_PER_MINUTE:-5}
+      UPI_RATELIMIT_SENDPERMINUTE: ${SEND_PER_MINUTE:-10}
+      UPI_RATELIMIT_INGESTPERMINUTE: ${INGEST_PER_MINUTE:-60}
+      UPI_RATELIMIT_APIPERMINUTE: ${API_PER_MINUTE:-300}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"   # APP_PORT=8088 if 8080 is busy. 9081 (health/metrics) stays internal
+    volumes:
+      - appkeys:/app/keys         # server RSA keypair survives container rebuilds
+    deploy:
+      resources:
+        limits: { memory: 768m }
+    restart: unless-stopped
+
+  # ------------------------------------------------------------- monitoring
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v3.7.3
+    container_name: upimesh-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # to scrape an app started with mvnw on the host
+    ports:
+      - "127.0.0.1:9091:9090"
+    restart: unless-stopped
+
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:12.3.0
+    container_name: upimesh-grafana
+    depends_on: [prometheus]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      # Demo convenience: dashboards are viewable without logging in (read-only).
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/upi-mesh.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
+  appkeys:
+  promdata:
+  grafanadata:
