@@ -1,6 +1,7 @@
 package com.demo.upimesh.security;
 
 import com.demo.upimesh.model.AppUserRepository;
+import com.demo.upimesh.observability.PaymentMetrics;
 import com.demo.upimesh.security.ratelimit.RateLimitFilter;
 import com.demo.upimesh.security.ratelimit.RateLimitProperties;
 import com.demo.upimesh.security.ratelimit.RateLimiter;
@@ -54,6 +55,7 @@ import java.nio.charset.StandardCharsets;
  * | USER                | send money from THEIR OWN account, see their own history    |
  * | any logged-in user  | act as a bridge (upload packets), drive the mesh simulator  |
  * | ADMIN               | see all accounts and transactions, unlock PINs, reset mesh  |
+ * | Prometheus / probes | /actuator/health, /info, /prometheus (management port only) |
  *
  * Stateless: no server-side sessions and no cookies. Every API request carries
  * "Authorization: Bearer <JWT>". Because the browser never sends credentials
@@ -68,7 +70,7 @@ public class SecurityConfig {
 
     @Bean
     SecurityFilterChain api(HttpSecurity http, RateLimiter rateLimiter, RateLimitProperties limits,
-                            JwtAuthenticationConverter jwtConverter) throws Exception {
+                            JwtAuthenticationConverter jwtConverter, PaymentMetrics metrics) throws Exception {
         http
             .csrf(AbstractHttpConfigurer::disable)
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -78,6 +80,10 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/", "/favicon.ico", "/error").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/server-key").permitAll()
+                // Health and metrics are served on the separate management port (9081),
+                // which is not published outside the Docker network / Kubernetes cluster.
+                .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**",
+                        "/actuator/info", "/actuator/prometheus").permitAll()
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/api/accounts").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.POST, "/api/mesh/reset").hasRole("ADMIN")
@@ -93,7 +99,7 @@ public class SecurityConfig {
                         writeError(res, 401, "unauthorized", "Log in first, or your session has expired."))
                 .accessDeniedHandler((req, res, e) ->
                         writeError(res, 403, "forbidden", "Your role is not allowed to do this.")))
-            .addFilterAfter(new RateLimitFilter(rateLimiter, limits), BearerTokenAuthenticationFilter.class);
+            .addFilterAfter(new RateLimitFilter(rateLimiter, limits, metrics), BearerTokenAuthenticationFilter.class);
         return http.build();
     }
 

@@ -5,13 +5,15 @@ import com.demo.upimesh.model.MeshPacket;
 import com.demo.upimesh.model.PaymentInstruction;
 import com.demo.upimesh.model.Transaction;
 import com.demo.upimesh.model.TransactionStatus;
+import com.demo.upimesh.observability.PaymentMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
@@ -50,28 +52,39 @@ public class BridgeIngestionService {
     private final IdempotencyService idempotency;
     private final LedgerService ledger;
     private final SettlementService settlement;
+    private final PaymentMetrics metrics;
     private final long maxAgeSeconds;
 
     public BridgeIngestionService(HybridCryptoService crypto,
                                   IdempotencyService idempotency,
                                   LedgerService ledger,
                                   SettlementService settlement,
+                                  PaymentMetrics metrics,
                                   @Value("${upi.mesh.packet-max-age-seconds:86400}") long maxAgeSeconds) {
         this.crypto = crypto;
         this.idempotency = idempotency;
         this.ledger = ledger;
         this.settlement = settlement;
+        this.metrics = metrics;
         this.maxAgeSeconds = maxAgeSeconds;
     }
 
+    /** Processes one packet and records its outcome and duration as metrics. */
     public IngestResult ingest(MeshPacket packet, String bridgeNodeId, int hopCount) {
+        long start = System.nanoTime();
+        IngestResult result = process(packet, bridgeNodeId, hopCount);
+        metrics.ingested(result.outcome().name(), result.reason(), Duration.ofNanos(System.nanoTime() - start));
+        return result;
+    }
+
+    private IngestResult process(MeshPacket packet, String bridgeNodeId, int hopCount) {
         if (packet == null || packet.getCiphertext() == null || packet.getCiphertext().isBlank()) {
             return IngestResult.invalid(null, null, "missing_ciphertext");
         }
         String packetHash = crypto.hashCiphertext(packet.getCiphertext());
         String shortHash = packetHash.substring(0, 12) + "...";
 
-        // ---- 2. Fast duplicate gate (in-memory; Redis in a later phase) ----
+        // ---- 2. Fast duplicate gate (Redis SET NX; shared by all instances) ----
         if (!idempotency.claim(packetHash)) {
             log.info("DUPLICATE packet {} from bridge {} (cache), dropped", shortHash, bridgeNodeId);
             return IngestResult.duplicate(packetHash);
@@ -120,9 +133,14 @@ public class BridgeIngestionService {
 
             // ---- 7. Settle ----
             Transaction tx = settleWithRetry(txId, instruction.getPinHash(), shortHash);
-            return tx.getStatus() == TransactionStatus.SETTLED
-                    ? IngestResult.settled(packetHash, txId)
-                    : IngestResult.rejected(packetHash, txId, tx.getFailureReason());
+            if (tx.getStatus() == TransactionStatus.SETTLED) {
+                metrics.settled(tx.getAmount());
+                return IngestResult.settled(packetHash, txId);
+            }
+            if ("invalid_pin_now_locked".equals(tx.getFailureReason())) {
+                metrics.pinLocked();
+            }
+            return IngestResult.rejected(packetHash, txId, tx.getFailureReason());
 
         } catch (Exception e) {
             // Not the packet's fault: let a later delivery of it try again.
@@ -134,22 +152,23 @@ public class BridgeIngestionService {
     }
 
     /**
-     * Two payments from the same sender settling at the same moment both
-     * update the sender's balance row; the @Version check makes the second
-     * commit fail rather than overwrite the first. That is a normal race, not
-     * an error, so run the settlement again on fresh data: each attempt is
-     * its own database transaction. Gives up after a few tries (the bridge then
-     * gets ERROR and retries later).
+     * SettlementService locks the account rows, so concurrent payments normally
+     * just wait. A lock can still time out, the database can pick a deadlock
+     * victim, or the @Version check can fire: all are ConcurrencyFailureExceptions,
+     * i.e. a race, not a bug. Run the settlement again on fresh data (each attempt
+     * is its own database transaction); give up after a few tries, and the bridge
+     * gets ERROR and retries later.
      */
     private Transaction settleWithRetry(long txId, String pinHash, String shortHash) throws InterruptedException {
         for (int attempt = 1; ; attempt++) {
             try {
                 return settlement.settle(txId, pinHash);
-            } catch (OptimisticLockingFailureException conflict) {
+            } catch (ConcurrencyFailureException conflict) {
                 if (attempt >= MAX_SETTLE_ATTEMPTS) {
                     throw conflict;
                 }
                 log.info("Concurrent update while settling packet {} (attempt {}), retrying", shortHash, attempt);
+                metrics.settlementRetried();
                 Thread.sleep(ThreadLocalRandom.current().nextLong(5, 25L * attempt)); // jitter avoids lock-step retries
             }
         }

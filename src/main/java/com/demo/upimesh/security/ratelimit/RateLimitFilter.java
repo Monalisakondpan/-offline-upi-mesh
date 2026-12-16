@@ -1,5 +1,6 @@
 package com.demo.upimesh.security.ratelimit;
 
+import com.demo.upimesh.observability.PaymentMetrics;
 import com.demo.upimesh.security.ratelimit.RateLimiter.Decision;
 import com.demo.upimesh.security.ratelimit.RateLimiter.Limit;
 import jakarta.servlet.FilterChain;
@@ -40,10 +41,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     private final RateLimiter limiter;
     private final RateLimitProperties props;
+    private final PaymentMetrics metrics;
 
-    public RateLimitFilter(RateLimiter limiter, RateLimitProperties props) {
+    public RateLimitFilter(RateLimiter limiter, RateLimitProperties props, PaymentMetrics metrics) {
         this.limiter = limiter;
         this.props = props;
+        this.metrics = metrics;
     }
 
     @Override
@@ -93,6 +96,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         long retryAfterSeconds = Math.max(1, (decision.retryAfterMillis() + 999) / 1000);
         log.warn("Rate limit hit: bucket={} path={}", bucket, path);
+        metrics.rateLimited(bucket.substring(0, bucket.indexOf(':')));
         response.setStatus(429);
         response.setHeader("Retry-After", String.valueOf(retryAfterSeconds));
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);

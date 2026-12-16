@@ -1,5 +1,8 @@
 package com.demo.upimesh.service;
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+
 import com.demo.upimesh.model.MeshPacket;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,9 +29,13 @@ public class MeshSimulatorService {
 
     private final Map<String, VirtualDevice> devices = new ConcurrentHashMap<>();
 
-    public MeshSimulatorService() {
+    public MeshSimulatorService(MeterRegistry registry) {
         // Default scenario: 4 offline phones in a basement, 1 phone outside with 4G
         seedDefaultDevices();
+        Gauge.builder("upi.mesh.packets.held", devices,
+                        d -> d.values().stream().mapToInt(VirtualDevice::packetCount).sum())
+                .description("Packet copies currently carried by simulated phones")
+                .register(registry);
     }
 
     private void seedDefaultDevices() {

@@ -2,6 +2,7 @@ package com.demo.upimesh.controller;
 
 import com.demo.upimesh.model.AppUser;
 import com.demo.upimesh.model.AppUserRepository;
+import com.demo.upimesh.observability.PaymentMetrics;
 import com.demo.upimesh.security.JwtService;
 import com.demo.upimesh.security.TokenDenylist;
 import jakarta.validation.Valid;
@@ -32,13 +33,15 @@ public class AuthController {
     private final AppUserRepository users;
     private final JwtService jwtService;
     private final TokenDenylist denylist;
+    private final PaymentMetrics metrics;
 
     public AuthController(AuthenticationManager authenticationManager, AppUserRepository users,
-                          JwtService jwtService, TokenDenylist denylist) {
+                          JwtService jwtService, TokenDenylist denylist, PaymentMetrics metrics) {
         this.authenticationManager = authenticationManager;
         this.users = users;
         this.jwtService = jwtService;
         this.denylist = denylist;
+        this.metrics = metrics;
     }
 
     public record LoginRequest(@NotBlank @Size(max = 50) String username,
@@ -59,12 +62,14 @@ public class AuthController {
                     new UsernamePasswordAuthenticationToken(req.username(), req.password()));
         } catch (AuthenticationException e) {
             log.warn("Failed login for '{}'", req.username());
+            metrics.login(false);
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of("error", "invalid_credentials", "message", "Wrong username or password."));
         }
         AppUser user = users.findByUsername(req.username()).orElseThrow();
         JwtService.IssuedToken token = jwtService.issue(user);
         log.info("Login: {} ({})", user.getUsername(), user.getRole());
+        metrics.login(true);
         return ResponseEntity.ok(new LoginResponse(
                 token.value(), "Bearer",
                 Duration.between(Instant.now(), token.expiresAt()).toSeconds(),
