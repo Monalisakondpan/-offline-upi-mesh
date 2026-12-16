@@ -1,5 +1,6 @@
 package com.demo.upimesh;
 
+import com.demo.upimesh.crypto.HybridCryptoService;
 import com.demo.upimesh.model.AccountRepository;
 import com.demo.upimesh.model.MeshPacket;
 import com.demo.upimesh.model.PaymentInstruction;
@@ -21,6 +22,7 @@ import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -28,6 +30,7 @@ import java.util.UUID;
 
 import static com.demo.upimesh.model.TransactionStatus.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
@@ -46,6 +49,9 @@ class IngestionPipelineTest {
     @Autowired private LedgerService ledger;
     @Autowired private AccountRepository accounts;
     @MockitoSpyBean private SettlementService settlement;
+
+    /** What the sender's phone puts in the packet for PIN 1234 (all demo accounts). */
+    static final String PIN_1234 = HybridCryptoService.sha256Hex("1234".getBytes(StandardCharsets.UTF_8));
 
     @BeforeEach
     void clearCache() {
@@ -112,7 +118,7 @@ class IngestionPipelineTest {
     void stalePacketIsFailedAfterDecryption() throws Exception {
         long twoDaysAgo = Instant.now().minus(Duration.ofDays(2)).toEpochMilli();
         MeshPacket p = demo.createPacket(new PaymentInstruction("alice@demo", "bob@demo",
-                new BigDecimal("10.00"), "pinhash", UUID.randomUUID().toString(), twoDaysAgo), 5);
+                new BigDecimal("10.00"), PIN_1234, UUID.randomUUID().toString(), twoDaysAgo), 5);
 
         IngestResult r = bridge.ingest(p, "bridge-a", 1);
 
@@ -125,7 +131,7 @@ class IngestionPipelineTest {
     @Test
     void malformedVpaIsFailedBeforeAnythingIsStored() throws Exception {
         MeshPacket p = demo.createPacket(new PaymentInstruction("<script>alert(1)</script>", "bob@demo",
-                new BigDecimal("10.00"), "pinhash", UUID.randomUUID().toString(), System.currentTimeMillis()), 5);
+                new BigDecimal("10.00"), PIN_1234, UUID.randomUUID().toString(), System.currentTimeMillis()), 5);
 
         IngestResult r = bridge.ingest(p, "bridge-a", 1);
 
@@ -156,7 +162,7 @@ class IngestionPipelineTest {
     void temporaryFailureCanBeRetried() throws Exception {
         doThrow(new TransientDataAccessResourceException("database briefly unavailable"))
                 .doCallRealMethod()
-                .when(settlement).settle(anyLong());
+                .when(settlement).settle(anyLong(), any());
         MeshPacket p = packet("carol@demo", "bob@demo", "15.00");
         BigDecimal carolBefore = balance("carol@demo");
 
@@ -173,7 +179,7 @@ class IngestionPipelineTest {
         assertEquals(List.of(RECEIVED, DECRYPTED, SETTLED), statuses(tx));
         assertEquals("bridge-a", tx.bridgeNodeId(), "first bridge to deliver is recorded");
 
-        doCallRealMethod().when(settlement).settle(anyLong());
+        doCallRealMethod().when(settlement).settle(anyLong(), any());
     }
 
     // ---------------------------------------------------------------- helpers

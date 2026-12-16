@@ -17,6 +17,8 @@ import java.util.regex.Pattern;
 final class PaymentInstructionValidator {
 
     private static final Pattern VPA = Pattern.compile("^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9]{2,32}$");
+    /** The phone sends SHA-256(PIN) as 64 lower-case hex characters. */
+    private static final Pattern SHA256_HEX = Pattern.compile("^[0-9a-f]{64}$");
     /** NUMERIC(19,2) holds at most 17 digits before the decimal point. */
     private static final int MAX_INTEGER_DIGITS = 17;
 
@@ -37,6 +39,9 @@ final class PaymentInstructionValidator {
         }
         if (p.getSignedAt() == null) return Optional.of("missing_signed_at");
         if (p.getNonce() == null || p.getNonce().isBlank()) return Optional.of("missing_nonce");
+        if (p.getPinHash() == null || !SHA256_HEX.matcher(p.getPinHash()).matches()) {
+            return Optional.of("malformed_pin");
+        }
         return Optional.empty();
     }
 }

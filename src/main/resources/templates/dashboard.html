@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org" lang="en">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <title>UPI Offline Mesh — Demo</title>
@@ -9,42 +9,40 @@
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
             margin: 0; padding: 24px; background: #0d1117; color: #e6edf3;
         }
-        h1 { margin-top: 0; color: #f0f6fc; }
-        h2 { color: #58a6ff; border-bottom: 1px solid #30363d; padding-bottom: 4px; margin-top: 32px; }
+        h1 { margin: 0; color: #f0f6fc; }
+        h2 { color: #58a6ff; border-bottom: 1px solid #30363d; padding-bottom: 4px; margin-top: 8px; }
         .container { max-width: 1200px; margin: 0 auto; }
+        .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
         .grid { display: grid; gap: 16px; }
         .grid-2 { grid-template-columns: 1fr 1fr; }
-        .grid-3 { grid-template-columns: repeat(3, 1fr); }
-        .card {
-            background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px;
-        }
-        .device {
-            border: 1px solid #30363d; border-radius: 6px; padding: 12px; margin-bottom: 8px;
-            background: #0d1117;
-        }
+        @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+        .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; }
+        .hidden { display: none !important; }
+        .device { border: 1px solid #30363d; border-radius: 6px; padding: 12px; margin-bottom: 8px; background: #0d1117; }
         .device.bridge { border-color: #2ea043; background: #052e16; }
-        .device.offline { opacity: 0.85; }
-        .badge {
-            display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 10px;
-            font-weight: 600; margin-left: 8px;
-        }
+        .badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 600; margin-left: 8px; }
         .badge-online { background: #2ea043; color: white; }
         .badge-offline { background: #6e7681; color: white; }
+        .badge-user { background: #1f6feb; color: white; }
+        .badge-admin { background: #8957e5; color: white; }
+        .badge-locked { background: #da3633; color: white; }
         .packet-id {
             font-family: 'Consolas', 'Monaco', monospace; font-size: 11px;
-            background: #21262d; padding: 2px 6px; border-radius: 3px; margin: 2px;
-            display: inline-block;
+            background: #21262d; padding: 2px 6px; border-radius: 3px; margin: 2px; display: inline-block;
         }
         button {
             background: #238636; color: white; border: none; padding: 8px 16px;
-            border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 500;
-            margin: 4px;
+            border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 500; margin: 4px;
         }
         button:hover { background: #2ea043; }
         button.danger { background: #da3633; }
         button.danger:hover { background: #f85149; }
         button.secondary { background: #1f6feb; }
         button.secondary:hover { background: #388bfd; }
+        button.ghost { background: #21262d; border: 1px solid #30363d; }
+        button.ghost:hover { background: #30363d; }
+        button.small-btn { padding: 4px 10px; font-size: 12px; }
+        button:disabled { opacity: 0.6; cursor: wait; }
         input, select {
             background: #0d1117; color: #e6edf3; border: 1px solid #30363d;
             border-radius: 4px; padding: 6px 10px; font-size: 14px; margin: 4px;
@@ -56,31 +54,24 @@
         .status-REJECTED { color: #f85149; font-weight: 600; }
         .status-FAILED { color: #db61a2; font-weight: 600; }
         .status-RECEIVED, .status-DECRYPTED { color: #58a6ff; font-weight: 600; }
-        .status-DUPLICATE_DROPPED { color: #d29922; font-weight: 600; }
-        .status-INVALID { color: #f85149; font-weight: 600; }
-        .status-ERROR { color: #d29922; font-weight: 600; }
         .history { font-family: 'Consolas', monospace; font-size: 11px; color: #8b949e; }
         .reason { font-size: 11px; color: #8b949e; display: block; }
         #log {
             background: #010409; color: #7ee787; padding: 12px; border-radius: 6px;
             font-family: 'Consolas', 'Monaco', monospace; font-size: 12px;
-            max-height: 220px; overflow-y: auto; white-space: pre-wrap;
-            border: 1px solid #30363d;
+            max-height: 220px; overflow-y: auto; white-space: pre-wrap; border: 1px solid #30363d;
         }
-        .controls { background: #161b22; padding: 16px; border-radius: 8px;
-                    border: 1px solid #30363d; margin-bottom: 16px; }
+        .controls { background: #161b22; padding: 16px; border-radius: 8px; border: 1px solid #30363d; margin: 16px 0; }
         .step-num {
-            display: inline-block; background: #58a6ff; color: white;
-            border-radius: 50%; width: 24px; height: 24px; text-align: center;
-            line-height: 24px; font-weight: 600; margin-right: 8px;
+            display: inline-block; background: #58a6ff; color: white; border-radius: 50%;
+            width: 24px; height: 24px; text-align: center; line-height: 24px; font-weight: 600; margin-right: 8px;
         }
         .balance { font-family: 'Consolas', monospace; color: #56d364; font-weight: 600; }
+        .big-balance { font-size: 32px; }
         .small { font-size: 12px; color: #8b949e; }
-        button:disabled { opacity: 0.6; cursor: wait; }
         #status {
             margin-top: 16px; padding: 12px 14px; border-radius: 6px; font-size: 14px;
             border: 1px solid #30363d; background: #0d1117; color: #8b949e;
-            transition: background 0.3s;
         }
         #status.ok    { border-color: #2ea043; background: #04260f; color: #7ee787; }
         #status.error { border-color: #da3633; background: #2d0b0c; color: #ffa198; }
@@ -89,98 +80,136 @@
         @keyframes flash { 0% { box-shadow: 0 0 0 3px #58a6ff; } 100% { box-shadow: 0 0 0 0 transparent; } }
         tr.flash td { animation: rowflash 2s ease-out; }
         @keyframes rowflash { 0% { background: #1f6feb55; } 100% { background: transparent; } }
+        /* login */
+        #login-view { max-width: 460px; margin: 60px auto; }
+        #login-view input { width: 100%; margin: 6px 0; padding: 10px; }
+        #login-view button[type=submit] { width: 100%; margin: 10px 0 0; padding: 10px; }
+        #login-error { color: #ffa198; min-height: 20px; margin-top: 8px; font-size: 14px; }
+        .quick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
     </style>
 </head>
 <body>
 <div class="container">
-    <h1>📡 UPI Offline Mesh — Live Demo</h1>
-    <p class="small">
-        Send money in a basement with zero internet. Encrypted packets gossip from phone to phone
-        until one with 4G reaches the backend.
-    </p>
 
-    <div class="controls">
-        <h3 style="margin-top:0">🎬 Demo Flow</h3>
-
-        <div>
-            <span class="step-num">1</span><strong>Compose payment</strong> (simulates sender phone)
-            <br>
-            <select id="senderVpa">
-                <option>alice@demo</option>
-                <option>bob@demo</option>
-                <option>carol@demo</option>
-                <option>dave@demo</option>
-            </select>
-            →
-            <select id="receiverVpa">
-                <option>bob@demo</option>
-                <option>carol@demo</option>
-                <option>alice@demo</option>
-                <option>dave@demo</option>
-            </select>
-            ₹<input type="number" id="amount" value="500" style="width: 100px">
-            PIN <input type="text" id="pin" value="1234" style="width: 80px" maxlength="4">
-            <button id="btn-send" onclick="sendPacket()">📤 Inject into Mesh</button>
+    <!-- ============================== LOGIN ============================== -->
+    <div id="login-view" class="card hidden">
+        <h1>📡 UPI Offline Mesh</h1>
+        <p class="small">Send money with no internet. Log in to continue.</p>
+        <form id="login-form">
+            <input id="username" placeholder="Username" autocomplete="username" required maxlength="50">
+            <input id="password" type="password" placeholder="Password" autocomplete="current-password" required maxlength="100">
+            <button type="submit" id="btn-login">Log in</button>
+        </form>
+        <div id="login-error"></div>
+        <p class="small" style="margin-top:16px">Demo logins (click to fill):</p>
+        <div class="quick">
+            <button class="ghost small-btn" onclick="fillLogin('alice','demo1234')">Alice</button>
+            <button class="ghost small-btn" onclick="fillLogin('bob','demo1234')">Bob</button>
+            <button class="ghost small-btn" onclick="fillLogin('carol','demo1234')">Carol</button>
+            <button class="ghost small-btn" onclick="fillLogin('dave','demo1234')">Dave</button>
+            <button class="ghost small-btn" onclick="fillLogin('admin','admin1234')">Admin</button>
         </div>
-
-        <div style="margin-top: 16px">
-            <span class="step-num">2</span><strong>Gossip</strong> — packets hop device-to-device
-            <button id="btn-gossip" class="secondary" onclick="gossip()">🔄 Run Gossip Round</button>
-        </div>
-
-        <div style="margin-top: 16px">
-            <span class="step-num">3</span><strong>Bridge node walks outside, hits 4G</strong>
-            <button id="btn-flush" class="secondary" onclick="flushBridges()">📡 Bridges Upload to Backend</button>
-            <span class="small">(parallel — exercises idempotency)</span>
-        </div>
-
-        <div style="margin-top: 16px">
-            <button id="btn-reset" class="danger" onclick="resetMesh()">🗑 Reset Mesh + Cache</button>
-        </div>
-
-        <div id="status">👋 Start with step 1: choose who pays whom, then click <b>Inject into Mesh</b>.</div>
+        <p class="small">Users: password <code>demo1234</code>, UPI PIN <code>1234</code>. Admin: <code>admin1234</code>.</p>
     </div>
 
-    <div class="grid grid-2">
-        <div class="card">
-            <h2>📱 Mesh Devices</h2>
-            <div id="devices"></div>
+    <!-- ============================ DASHBOARD ============================ -->
+    <div id="app-view" class="hidden">
+        <div class="topbar">
+            <div>
+                <h1>📡 UPI Offline Mesh — Live Demo</h1>
+                <p class="small" style="margin:4px 0 0">
+                    Encrypted payments gossip from phone to phone until one with 4G reaches the bank.
+                </p>
+            </div>
+            <div>
+                <span id="who"></span>
+                <button class="ghost small-btn" onclick="logout()">Log out</button>
+            </div>
         </div>
 
-        <div class="card">
-            <h2>🏦 Account Balances</h2>
-            <table id="accounts-table">
-                <thead><tr><th>VPA</th><th>Holder</th><th>Balance</th></tr></thead>
+        <div class="controls">
+            <h3 style="margin-top:0">🎬 Demo Flow</h3>
+
+            <div id="compose-user">
+                <span class="step-num">1</span><strong>Compose payment</strong> on your offline phone
+                <br>
+                From <b id="from-vpa"></b> →
+                <select id="receiverVpa"></select>
+                ₹<input type="number" id="amount" value="500" min="0.01" step="0.01" style="width: 110px">
+                UPI PIN <input type="password" id="pin" value="1234" style="width: 80px" maxlength="6" inputmode="numeric">
+                <button id="btn-send" onclick="sendPacket()">📤 Inject into Mesh</button>
+            </div>
+            <div id="compose-admin" class="small hidden">
+                <span class="step-num">1</span>Admins have no bank account, so they cannot send money.
+                Log in as Alice, Bob, Carol or Dave to compose a payment.
+            </div>
+
+            <div style="margin-top: 16px">
+                <span class="step-num">2</span><strong>Gossip</strong> — packets hop device-to-device
+                <button id="btn-gossip" class="secondary" onclick="gossip()">🔄 Run Gossip Round</button>
+            </div>
+
+            <div style="margin-top: 16px">
+                <span class="step-num">3</span><strong>Bridge node walks outside, hits 4G</strong>
+                <button id="btn-flush" class="secondary" onclick="flushBridges()">📡 Bridges Upload to Backend</button>
+                <span class="small">(parallel — exercises idempotency)</span>
+            </div>
+
+            <div style="margin-top: 16px" class="admin-only">
+                <button id="btn-reset" class="danger" onclick="resetMesh()">🗑 Reset Mesh + Cache</button>
+                <span class="small">admin only</span>
+            </div>
+
+            <div id="status">👋 Start with step 1: choose who to pay, then click <b>Inject into Mesh</b>.</div>
+        </div>
+
+        <div class="grid grid-2">
+            <div class="card">
+                <h2>📱 Mesh Devices</h2>
+                <div id="devices"></div>
+            </div>
+
+            <div class="card user-only">
+                <h2>🏦 My Account</h2>
+                <div id="my-account"></div>
+            </div>
+
+            <div class="card admin-only">
+                <h2>🏦 All Accounts <span class="small">(admin)</span></h2>
+                <table id="accounts-table">
+                    <thead><tr><th>VPA</th><th>Holder</th><th>Balance</th><th>PIN</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+                <p class="small" id="cacheInfo"></p>
+            </div>
+        </div>
+
+        <div class="card" style="margin-top: 16px">
+            <h2 id="ledger-title">📜 Transaction Ledger</h2>
+            <p class="small" style="margin-top: 0">
+                ℹ️ This is the bank's record. A payment appears here only after a bridge phone
+                uploads it (step 3). Payments still travelling through the mesh are shown
+                under 📱 Mesh Devices.
+                <span id="pendingNote" style="color: #d29922; font-weight: 600"></span>
+            </p>
+            <table id="tx-table">
+                <thead><tr>
+                    <th>ID</th><th>From</th><th>To</th><th>Amount</th>
+                    <th>Status</th><th>History</th><th>Bridge</th><th>Hops</th><th>Received</th>
+                </tr></thead>
                 <tbody></tbody>
             </table>
-            <p class="small" id="cacheInfo"></p>
         </div>
-    </div>
 
-    <div class="card" style="margin-top: 16px">
-        <h2>📜 Transaction Ledger</h2>
-        <p class="small" style="margin-top: 0">
-            ℹ️ This is the bank's record. A payment appears here only after a bridge phone
-            uploads it (step 3). Payments still travelling through the mesh are shown
-            under 📱 Mesh Devices.
-            <span id="pendingNote" style="color: #d29922; font-weight: 600"></span>
-        </p>
-        <table id="tx-table">
-            <thead><tr>
-                <th>ID</th><th>From</th><th>To</th><th>Amount</th>
-                <th>Status</th><th>History</th><th>Bridge</th><th>Hops</th><th>Received</th>
-            </tr></thead>
-            <tbody></tbody>
-        </table>
-    </div>
-
-    <div class="card" style="margin-top: 16px">
-        <h2>🪵 Activity Log</h2>
-        <div id="log"></div>
+        <div class="card" style="margin-top: 16px">
+            <h2>🪵 Activity Log</h2>
+            <div id="log"></div>
+        </div>
     </div>
 </div>
 
 <script>
+// ------------------------------------------------------------------ helpers
 // Everything shown comes from packets that strangers' phones carried; never
 // insert it into the page as raw HTML.
 function esc(value) {
@@ -191,41 +220,160 @@ function esc(value) {
 function money(value) {
     return value == null ? '—' : '₹' + parseFloat(value).toFixed(2);
 }
-
 function log(msg) {
     const el = document.getElementById('log');
     el.textContent = '[' + new Date().toLocaleTimeString() + '] ' + msg + '\n' + el.textContent;
 }
+function show(id, visible) {
+    document.getElementById(id).classList.toggle('hidden', !visible);
+}
 
+// --------------------------------------------------------------- session
+// The access token lives in sessionStorage: it survives a page reload but
+// not closing the tab. (A production app would prefer an httpOnly cookie.)
+let session = JSON.parse(sessionStorage.getItem('upi-session') || 'null');
+let refreshTimer = null;
+
+class ApiError extends Error {
+    constructor(status, body) {
+        super(body && body.message ? body.message : `Server answered HTTP ${status}`);
+        this.status = status;
+        this.body = body;
+    }
+}
+
+// Every API call goes through here: adds the token, turns errors into messages.
+async function api(method, url, body) {
+    const headers = {};
+    if (session) headers['Authorization'] = 'Bearer ' + session.accessToken;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    let data = null;
+    try { data = await res.json(); } catch (_) { /* empty body */ }
+    if (res.status === 401 && session && url !== '/api/auth/login') {
+        endSession('Your session has expired. Please log in again.');
+    }
+    if (!res.ok) throw new ApiError(res.status, data);
+    return data;
+}
+
+function fillLogin(u, p) {
+    document.getElementById('username').value = u;
+    document.getElementById('password').value = p;
+}
+
+document.getElementById('login-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = document.getElementById('btn-login');
+    const err = document.getElementById('login-error');
+    btn.disabled = true; err.textContent = '';
+    try {
+        session = await api('POST', '/api/auth/login', {
+            username: document.getElementById('username').value.trim(),
+            password: document.getElementById('password').value
+        });
+        sessionStorage.setItem('upi-session', JSON.stringify(session));
+        document.getElementById('password').value = '';
+        await startApp();
+    } catch (e) {
+        err.textContent = e.status === 429 ? '⏳ ' + e.message : '❌ ' + e.message;
+    } finally {
+        btn.disabled = false;
+    }
+});
+
+async function logout() {
+    try { await api('POST', '/api/auth/logout'); } catch (_) { /* token may already be invalid */ }
+    endSession('');
+}
+
+function endSession(message) {
+    session = null;
+    sessionStorage.removeItem('upi-session');
+    clearInterval(refreshTimer);
+    show('app-view', false);
+    show('login-view', true);
+    document.getElementById('login-error').textContent = message;
+}
+
+async function startApp() {
+    const isAdmin = session.role === 'ADMIN';
+    show('login-view', false);
+    show('app-view', true);
+    document.getElementById('who').innerHTML =
+        `<b>${esc(session.username)}</b>` +
+        `<span class="badge ${isAdmin ? 'badge-admin' : 'badge-user'}">${esc(session.role)}</span>` +
+        (session.vpa ? ` <span class="small">${esc(session.vpa)}</span>` : '');
+    document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !isAdmin));
+    document.querySelectorAll('.user-only').forEach(el => el.classList.toggle('hidden', isAdmin));
+    show('compose-user', !isAdmin);
+    show('compose-admin', isAdmin);
+    document.getElementById('ledger-title').textContent =
+        isAdmin ? '📜 Transaction Ledger (everyone)' : '📜 My Transactions';
+    setStatus('', isAdmin
+        ? '👋 Logged in as admin. You can watch everything, unlock PINs and reset the mesh.'
+        : '👋 Start with step 1: choose who to pay, then click <b>Inject into Mesh</b>.');
+
+    if (!isAdmin) {
+        document.getElementById('from-vpa').textContent = session.vpa + ' (you)';
+        const contacts = await api('GET', '/api/directory');
+        document.getElementById('receiverVpa').innerHTML = contacts
+            .filter(c => c.vpa !== session.vpa)
+            .map(c => `<option value="${esc(c.vpa)}">${esc(c.holderName)} — ${esc(c.vpa)}</option>`)
+            .join('');
+    }
+    await refresh();
+    clearInterval(refreshTimer);
+    refreshTimer = setInterval(() => refresh().catch(() => {}), 3000);
+}
+
+// --------------------------------------------------------------- rendering
 async function refresh() {
-    // Mesh state
-    const m = await fetch('/api/mesh/state').then(r => r.json());
-    const devicesDiv = document.getElementById('devices');
-    devicesDiv.innerHTML = m.devices.map(d => `
-        <div class="device ${d.hasInternet ? 'bridge' : 'offline'}" id="dev-${esc(d.deviceId)}">
+    if (!session) return;
+    const isAdmin = session.role === 'ADMIN';
+
+    const m = await api('GET', '/api/mesh/state');
+    document.getElementById('devices').innerHTML = m.devices.map(d => `
+        <div class="device ${d.hasInternet ? 'bridge' : ''}" id="dev-${esc(d.deviceId)}">
             <strong>${esc(d.deviceId)}</strong>
             <span class="badge ${d.hasInternet ? 'badge-online' : 'badge-offline'}">
                 ${d.hasInternet ? '🌐 4G' : '🚫 OFFLINE'}
             </span>
-            <span class="small">holding ${d.packetCount} packet(s)</span>
+            <span class="small">holding ${esc(d.packetCount)} packet(s)</span>
             <div>${d.packetIds.map(id => `<span class="packet-id">${esc(id)}</span>`).join('')}</div>
         </div>
     `).join('');
     document.getElementById('pendingNote').textContent = m.notYetAtBank === 0 ? '' :
         `Right now ${m.notYetAtBank} payment(s) are still in the mesh and not yet at the bank.`;
-    document.getElementById('cacheInfo').textContent =
-        `Idempotency cache size: ${m.idempotencyCacheSize}`;
 
-    // Accounts
-    const accs = await fetch('/api/accounts').then(r => r.json());
-    document.querySelector('#accounts-table tbody').innerHTML = accs.map(a => `
-        <tr><td>${esc(a.vpa)}</td><td>${esc(a.holderName)}</td>
-            <td class="balance">${money(a.balance)}</td></tr>
-    `).join('');
+    if (isAdmin) {
+        const accs = await api('GET', '/api/accounts');
+        document.querySelector('#accounts-table tbody').innerHTML = accs.map(a => `
+            <tr><td>${esc(a.vpa)}</td><td>${esc(a.holderName)}</td>
+                <td class="balance">${money(a.balance)}</td>
+                <td>${a.pinLocked
+                    ? `<span class="badge badge-locked">🔒 locked</span>
+                       <button class="small-btn secondary unlock-btn" data-vpa="${esc(a.vpa)}">Unlock</button>`
+                    : `<span class="small">ok${a.pinFailedAttempts ? ` (${esc(a.pinFailedAttempts)} wrong)` : ''}</span>`}
+                </td></tr>
+        `).join('');
+        document.getElementById('cacheInfo').textContent =
+            `Idempotency cache (Redis) holds ${m.idempotencyCacheSize} packet hash(es).`;
+    } else {
+        const me = await api('GET', '/api/me');
+        const a = me.account;
+        document.getElementById('my-account').innerHTML = `
+            <div class="small">${esc(a.holderName)} · ${esc(a.vpa)}</div>
+            <div class="balance big-balance">${money(a.balance)}</div>
+            <div class="small">UPI PIN: ${a.pinLocked
+                ? '<span class="badge badge-locked">🔒 locked after too many wrong PINs — ask the admin</span>'
+                : 'active' + (a.pinFailedAttempts ? ` (${esc(a.pinFailedAttempts)} wrong attempt(s))` : '')}</div>`;
+    }
 
-    // Transactions
-    const txs = await fetch('/api/transactions').then(r => r.json());
-    document.querySelector('#tx-table tbody').innerHTML = txs.map(t => `
+    const txs = await api('GET', '/api/transactions');
+    document.querySelector('#tx-table tbody').innerHTML = txs.length === 0
+        ? '<tr><td colspan="9" class="small">No transactions yet.</td></tr>'
+        : txs.map(t => `
         <tr id="tx-${esc(t.id)}">
             <td>${esc(t.id)}</td><td>${esc(t.senderVpa)}</td><td>${esc(t.receiverVpa)}</td>
             <td class="balance">${money(t.amount)}</td>
@@ -234,11 +382,10 @@ async function refresh() {
             <td class="history">${t.history.map(e => esc(e.to)).join(' → ')}</td>
             <td>${esc(t.bridgeNodeId)}</td><td>${esc(t.hopCount)}</td>
             <td class="small">${new Date(t.receivedAt).toLocaleTimeString()}</td>
-        </tr>
-    `).join('');
+        </tr>`).join('');
 }
 
-// Shows the result of the last action right under the buttons.
+// ---------------------------------------------------------------- actions
 function setStatus(kind, html, next) {
     const el = document.getElementById('status');
     el.className = kind;
@@ -260,7 +407,12 @@ async function runAction(buttonId, workingText, action) {
     try {
         await action();
     } catch (e) {
-        setStatus('error', `❌ ${esc(e.message)}`, 'check that the server is running, then try again.');
+        if (e.status === 401) return; // endSession already showed the login screen
+        const hint = e.status === 429 ? 'wait a moment, then try again.'
+                   : e.status === 403 ? 'log in with an account that is allowed to do this.'
+                   : e.status === 400 ? 'fix the input and try again.'
+                   : 'check that the server is running, then try again.';
+        setStatus('error', `❌ ${esc(e.message)}`, hint);
         log('❌ ' + e.message);
     } finally {
         btn.disabled = false;
@@ -268,40 +420,19 @@ async function runAction(buttonId, workingText, action) {
     }
 }
 
-async function postJson(url, body) {
-    const res = await fetch(url, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: body === undefined ? undefined : JSON.stringify(body)
-    });
-    let data = null;
-    try { data = await res.json(); } catch (_) { /* empty or non-JSON body */ }
-    if (!res.ok) {
-        const detail = data && (data.error || data.message);
-        throw new Error(`Server answered HTTP ${res.status}${detail ? ': ' + detail : ''}`);
-    }
-    return data;
-}
-
 function sendPacket() {
     return runAction('btn-send', 'Encrypting…', async () => {
         const amount = parseFloat(document.getElementById('amount').value);
-        const senderVpa = document.getElementById('senderVpa').value;
         const receiverVpa = document.getElementById('receiverVpa').value;
-        if (!(amount > 0)) {
-            setStatus('error', '❌ Enter an amount greater than 0.');
-            return;
-        }
-        const r = await postJson('/api/demo/send', {
-            senderVpa, receiverVpa, amount,
+        const r = await api('POST', '/api/demo/send', {
+            receiverVpa, amount,
             pin: document.getElementById('pin').value,
-            ttl: 5,
-            startDevice: 'phone-alice'
+            ttl: 5
         });
         log(`📤 Packet ${r.packetId.substring(0,8)} encrypted & injected at ${r.injectedAt} (TTL ${r.ttl})`);
         log(`   ciphertext (truncated): ${r.ciphertextPreview}`);
         setStatus('ok',
-            `✅ Payment of ₹${amount.toFixed(2)} from ${esc(senderVpa)} to ${esc(receiverVpa)} was encrypted ` +
+            `✅ Payment of ₹${amount.toFixed(2)} to ${esc(receiverVpa)} was encrypted (with your UPI PIN inside) ` +
             `into packet <b>${esc(r.packetId.substring(0,8))}</b> and is now on <b>${esc(r.injectedAt)}</b>. ` +
             `No money has moved yet: the phone is offline.`,
             'click <b>🔄 Run Gossip Round</b> to pass it to nearby phones.');
@@ -312,7 +443,7 @@ function sendPacket() {
 
 function gossip() {
     return runAction('btn-gossip', 'Gossiping…', async () => {
-        const r = await postJson('/api/mesh/gossip');
+        const r = await api('POST', '/api/mesh/gossip');
         log(`🔄 Gossip: ${r.transfers} transfer(s) — ${JSON.stringify(r.deviceCounts)}`);
         await refresh();
         if (r.transfers === 0) {
@@ -332,7 +463,7 @@ function gossip() {
 
 function flushBridges() {
     return runAction('btn-flush', 'Uploading…', async () => {
-        const r = await postJson('/api/mesh/flush');
+        const r = await api('POST', '/api/mesh/flush');
         log(`📡 ${r.uploadsAttempted} bridge upload(s):`);
         r.results.forEach(res => {
             log(`   ${res.bridgeNode} packet ${res.packetId} → ${res.outcome}` +
@@ -354,23 +485,44 @@ function flushBridges() {
             `📡 Uploaded ${r.uploadsAttempted} packet(s): ${parts.join(', ')}` +
             (reasons.length ? ` (reason: ${[...new Set(reasons)].join(', ')})` : '') +
             '. See the balances and the ledger below.',
-            'upload again to see duplicates being ignored, or <b>Reset</b> and send another payment.');
+            'upload again to see duplicates being ignored, or send another payment.');
         r.results.forEach(x => { if (x.transactionId > 0) flash('#tx-' + x.transactionId); });
     });
 }
 
 function resetMesh() {
     return runAction('btn-reset', 'Resetting…', async () => {
-        await postJson('/api/mesh/reset');
+        await api('POST', '/api/mesh/reset');
         log('🗑 mesh + idempotency cache cleared');
         await refresh();
-        setStatus('ok', '🗑 All phones are empty again. Balances and the ledger are kept (they live in the database).',
-            'compose a new payment and click <b>📤 Inject into Mesh</b>.');
+        setStatus('ok', '🗑 All phones are empty again. Balances and the ledger are kept (they live in the database).');
     });
 }
 
-refresh();
-setInterval(refresh, 3000);
+async function unlockPin(vpa) {
+    try {
+        await api('POST', `/api/admin/accounts/${encodeURIComponent(vpa)}/unlock-pin`);
+        log(`🔓 PIN unlocked for ${vpa}`);
+        setStatus('ok', `🔓 PIN unlocked for <b>${esc(vpa)}</b>.`);
+        await refresh();
+    } catch (e) {
+        setStatus('error', `❌ ${esc(e.message)}`);
+    }
+}
+
+// One listener for all Unlock buttons; the VPA travels in a data attribute,
+// never inside inline JavaScript.
+document.getElementById('accounts-table').addEventListener('click', ev => {
+    const btn = ev.target.closest('.unlock-btn');
+    if (btn) unlockPin(btn.dataset.vpa);
+});
+
+// ------------------------------------------------------------------ start
+if (session) {
+    startApp().catch(() => endSession(''));
+} else {
+    show('login-view', true);
+}
 </script>
 </body>
 </html>

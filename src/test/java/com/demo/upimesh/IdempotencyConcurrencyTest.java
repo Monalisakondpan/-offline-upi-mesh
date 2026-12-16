@@ -83,6 +83,45 @@ class IdempotencyConcurrencyTest {
         assertEquals(bobBefore.add(new BigDecimal("100.00")), bobAfter);
     }
 
+    /**
+     * Different payments from the SAME sender arriving together all update the
+     * sender's balance row. Optimistic locking makes all but one commit fail;
+     * the pipeline retries them on fresh data, so every payment settles and
+     * the balance is exactly right.
+     */
+    @Test
+    void concurrentPaymentsFromSameSenderAllSettle() throws Exception {
+        BigDecimal aliceBefore = accounts.findById("alice@demo").orElseThrow().getBalance();
+        int payments = 3;
+        MeshPacket[] packets = new MeshPacket[payments];
+        for (int i = 0; i < payments; i++) {
+            packets[i] = demoService.createPacket("alice@demo", "carol@demo", new BigDecimal("2.00"), "1234", 5);
+        }
+
+        ExecutorService pool = Executors.newFixedThreadPool(payments);
+        CountDownLatch start = new CountDownLatch(1);
+        Future<?>[] futures = new Future[payments];
+        AtomicInteger settled = new AtomicInteger();
+        for (int i = 0; i < payments; i++) {
+            MeshPacket p = packets[i];
+            futures[i] = pool.submit(() -> {
+                try {
+                    start.await();
+                    if (bridge.ingest(p, "bridge-same-sender", 1).outcome() == Outcome.SETTLED) {
+                        settled.incrementAndGet();
+                    }
+                } catch (Exception e) { throw new RuntimeException(e); }
+            });
+        }
+        start.countDown();
+        for (Future<?> f : futures) f.get(10, TimeUnit.SECONDS);
+        pool.shutdown();
+
+        assertEquals(payments, settled.get(), "every payment settles, none is lost to a lock conflict");
+        assertEquals(aliceBefore.subtract(new BigDecimal("6.00")),
+                accounts.findById("alice@demo").orElseThrow().getBalance());
+    }
+
     @Test
     void tamperedCiphertextIsRejected() throws Exception {
         MeshPacket packet = demoService.createPacket(

@@ -9,10 +9,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * The server-side pipeline for one packet delivered by a bridge node:
@@ -40,6 +42,9 @@ public class BridgeIngestionService {
 
     /** Packets "signed" more than this far in the future are rejected (clock-skew tolerance). */
     private static final long MAX_CLOCK_SKEW_SECONDS = 300;
+
+    /** Settlement attempts when concurrent payments touch the same account row. */
+    private static final int MAX_SETTLE_ATTEMPTS = 4;
 
     private final HybridCryptoService crypto;
     private final IdempotencyService idempotency;
@@ -114,7 +119,7 @@ public class BridgeIngestionService {
             }
 
             // ---- 7. Settle ----
-            Transaction tx = settlement.settle(txId);
+            Transaction tx = settleWithRetry(txId, instruction.getPinHash(), shortHash);
             return tx.getStatus() == TransactionStatus.SETTLED
                     ? IngestResult.settled(packetHash, txId)
                     : IngestResult.rejected(packetHash, txId, tx.getFailureReason());
@@ -125,6 +130,28 @@ public class BridgeIngestionService {
             log.error("Ingestion error for packet {} from bridge {}; claim released for retry",
                     shortHash, bridgeNodeId, e);
             return IngestResult.error(packetHash);
+        }
+    }
+
+    /**
+     * Two payments from the same sender settling at the same moment both
+     * update the sender's balance row; the @Version check makes the second
+     * commit fail rather than overwrite the first. That is a normal race, not
+     * an error, so run the settlement again on fresh data: each attempt is
+     * its own database transaction. Gives up after a few tries (the bridge then
+     * gets ERROR and retries later).
+     */
+    private Transaction settleWithRetry(long txId, String pinHash, String shortHash) throws InterruptedException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return settlement.settle(txId, pinHash);
+            } catch (OptimisticLockingFailureException conflict) {
+                if (attempt >= MAX_SETTLE_ATTEMPTS) {
+                    throw conflict;
+                }
+                log.info("Concurrent update while settling packet {} (attempt {}), retrying", shortHash, attempt);
+                Thread.sleep(ThreadLocalRandom.current().nextLong(5, 25L * attempt)); // jitter avoids lock-step retries
+            }
         }
     }
 

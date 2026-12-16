@@ -64,6 +64,12 @@ public class LedgerService {
         return transactions.findTop20ByOrderByIdDesc().stream().map(TransactionView::from).toList();
     }
 
+    /** A user's latest 20 transactions, sent or received. */
+    @Transactional(readOnly = true)
+    public List<TransactionView> recentFor(String vpa) {
+        return transactions.findLatestInvolving(vpa).stream().map(TransactionView::from).toList();
+    }
+
     /** Has this packet reached the backend (in any state)? */
     @Transactional(readOnly = true)
     public boolean isRecorded(String packetHash) {
