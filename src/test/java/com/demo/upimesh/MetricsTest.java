@@ -76,7 +76,7 @@ class MetricsTest {
         assertEquals(200, res.statusCode());
         assertTrue(res.body().contains("upi_ingest_total{"), "ingest counter exported");
         assertTrue(res.body().contains("upi_settled_amount_rupees_total"), "amount counter exported");
-        assertTrue(res.body().contains("upi_mesh_packets_held"), "mesh gauge exported");
+        assertTrue(res.body().contains("upi_payments_abandoned_total"), "sweeper counter exported");
         assertTrue(res.body().contains("application=\"upi-mesh\""), "common tag applied");
     }
 }

@@ -8,7 +8,10 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
@@ -52,15 +55,30 @@ public class ServerKeyHolder {
         Path privateFile = keyDir.resolve(PRIVATE_KEY_FILE);
         Path publicFile = keyDir.resolve(PUBLIC_KEY_FILE);
 
+        // Kubernetes: the keys come from a Secret mounted read-only, so just load them.
         if (Files.exists(privateFile) && Files.exists(publicFile)) {
             keyPair = load(privateFile, publicFile);
             log.info("Loaded server RSA keypair from {} (fingerprint {})", keyDir.toAbsolutePath(), fingerprint());
-        } else {
-            KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
-            gen.initialize(2048);
-            keyPair = gen.generateKeyPair();
-            save(privateFile, publicFile);
-            log.info("Generated new server RSA keypair in {} (fingerprint {})", keyDir.toAbsolutePath(), fingerprint());
+            return;
+        }
+        // Docker Compose: several replicas share one volume and may all start at
+        // once. A file lock makes exactly one of them generate the keypair; the
+        // others wait, then load it. Every replica must hold the SAME key, or a
+        // packet encrypted for one could not be decrypted by another.
+        Files.createDirectories(keyDir);
+        try (FileChannel channel = FileChannel.open(keyDir.resolve(".lock"),
+                     StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock ignored = channel.lock()) {
+            if (Files.exists(privateFile) && Files.exists(publicFile)) {
+                keyPair = load(privateFile, publicFile);
+                log.info("Loaded server RSA keypair from {} (fingerprint {})", keyDir.toAbsolutePath(), fingerprint());
+            } else {
+                KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
+                gen.initialize(2048);
+                keyPair = gen.generateKeyPair();
+                save(privateFile, publicFile);
+                log.info("Generated new server RSA keypair in {} (fingerprint {})", keyDir.toAbsolutePath(), fingerprint());
+            }
         }
     }
 
@@ -91,7 +109,6 @@ public class ServerKeyHolder {
     }
 
     private void save(Path privateFile, Path publicFile) throws IOException {
-        Files.createDirectories(keyDir);
         writePem(privateFile, "PRIVATE KEY", keyPair.getPrivate().getEncoded());
         writePem(publicFile, "PUBLIC KEY", keyPair.getPublic().getEncoded());
         try {

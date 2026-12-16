@@ -52,11 +52,14 @@ import java.nio.charset.StandardCharsets;
  * | Who                 | May                                                         |
  * |---------------------|-------------------------------------------------------------|
  * | anyone              | dashboard page, POST /api/auth/login, GET /api/server-key   |
- * | logged-in (STOMP)   | live updates over /ws: own payments; ADMIN: all payments    |
- * | USER                | send money from THEIR OWN account, see their own history    |
- * | any logged-in user  | act as a bridge (upload packets), drive the mesh simulator  |
- * | ADMIN               | see all accounts and transactions, unlock PINs, reset mesh  |
+ * | USER                | see their own account and history                           |
+ * | any logged-in user  | act as a bridge (upload packets)                            |
+ * | ADMIN               | all accounts and transactions, unlock PINs, operations      |
  * | Prometheus / probes | /actuator/health, /info, /prometheus (management port only) |
+ *
+ * This service issues the JWTs. mesh-simulator (/api/mesh/**, /api/demo/send)
+ * and notification-service (/ws) verify the same tokens with the same key and
+ * enforce their own rules; the gateway routes each path to its service.
  *
  * Stateless: no server-side sessions and no cookies. Every API request carries
  * "Authorization: Bearer <JWT>". Because the browser never sends credentials
@@ -79,11 +82,8 @@ public class SecurityConfig {
             .formLogin(AbstractHttpConfigurer::disable)
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET, "/", "/favicon.ico", "/error").permitAll()
-                // STOMP client library, served from a local webjar (works offline, no CDN)
+                // STOMP client library for the dashboard, served from a local webjar (no CDN)
                 .requestMatchers(HttpMethod.GET, "/webjars/**").permitAll()
-                // WebSocket handshake. The JWT is checked in the STOMP CONNECT frame
-                // (StompAuthInterceptor): browsers cannot add headers to the handshake.
-                .requestMatchers(HttpMethod.GET, "/ws").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/server-key").permitAll()
                 // Health and metrics are served on the separate management port (9081),
@@ -92,8 +92,6 @@ public class SecurityConfig {
                         "/actuator/info", "/actuator/prometheus").permitAll()
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/api/accounts").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.POST, "/api/mesh/reset").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.POST, "/api/demo/send").hasRole("USER")
                 .requestMatchers("/api/**").authenticated()
                 .anyRequest().denyAll())
             .oauth2ResourceServer(rs -> rs

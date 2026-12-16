@@ -3,10 +3,10 @@ package com.demo.upimesh.events;
 /**
  * Announces finished payments.
  *
- * Queue mode: {@link RabbitPaymentEventPublisher} sends the event to a RabbitMQ
- * fanout exchange. EVERY app instance receives it and pushes it to the browsers
- * connected to that instance, so live updates work with several replicas behind
- * a load balancer. Sync mode (tests, no RabbitMQ): delivered in-process.
+ * Queue mode: {@link RabbitPaymentEventPublisher} sends the event to the
+ * RabbitMQ fanout exchange {@code upi.events}. notification-service (a separate
+ * service) consumes it and pushes it to browsers over WebSocket.
+ * Sync mode (tests, no RabbitMQ): {@link LoggingPaymentEventPublisher}.
  */
 public interface PaymentEventPublisher {
     void publish(PaymentEvent event);

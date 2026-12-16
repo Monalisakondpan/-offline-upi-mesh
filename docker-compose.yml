@@ -1,16 +1,23 @@
 # Local stack.
 #
 #   docker compose up -d
-#       PostgreSQL + Redis + RabbitMQ only: run the app yourself with `mvnw spring-boot:run`.
+#       PostgreSQL + Redis + RabbitMQ only: run payment-service yourself with `mvnw spring-boot:run`.
 #
 #   docker compose --profile app --profile monitoring up -d --build
-#       Everything in containers: app, PostgreSQL, Redis, RabbitMQ, Prometheus, Grafana.
+#       Everything in containers (phase 4 microservices):
+#
+#         browser ─► gateway (NGINX, :8080) ─┬─► payment-service ×2   (API: login, accounts, bridge uploads)
+#                                            ├─► mesh-simulator ×1    (/api/mesh, /api/demo: the phones)
+#                                            └─► notification-service ×2 (/ws: live updates)
+#         settlement-worker ×1 (same image as payment-service, consumes the RabbitMQ queue)
+#
+#       Scale a part:  docker compose --profile app up -d --scale payment-service=3 --scale settlement-worker=2
 #
 #   docker compose --profile app --profile monitoring down      stop (data kept)
 #   docker compose --profile app --profile monitoring down -v   stop and wipe all data
 #
 # Host ports (all bound to 127.0.0.1, so nothing is reachable from the network):
-#   8080 app · 5434 PostgreSQL · 6380 Redis · 5673 RabbitMQ · 15673 RabbitMQ UI
+#   8080 gateway · 5434 PostgreSQL · 6380 Redis · 5673 RabbitMQ · 15673 RabbitMQ UI
 #   9091 Prometheus · 3001 Grafana
 # They avoid the defaults (5432/5433/6379/5672/15672/9090/3000) used by other local stacks.
 
@@ -74,17 +81,18 @@ services:
         limits: { memory: 512m }
     restart: unless-stopped
 
-  # ---------------------------------------------------------------- the app
-  app:
+  # ------------------------------------------------------------ the services
+  # Settings shared by payment-service and settlement-worker (one image, two roles).
+  payment-service: &payment
     profiles: ["app"]
     build: .
-    image: upi-offline-mesh:local
-    container_name: upimesh-app
+    image: upimesh/payment-service:local
     depends_on:
       postgres: { condition: service_healthy }
       redis:    { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-    environment:
+    environment: &payment-env
+      WORKER_ENABLED: "false"        # API only: the worker deployment settles payments
       DB_URL: jdbc:postgresql://postgres:5432/upimesh
       DB_USER: upimesh
       DB_PASSWORD: upimesh
@@ -96,16 +104,87 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
       # Requests per minute. The load test raises these (docs/load-testing.md).
       UPI_RATELIMIT_LOGINPERMINUTE: ${LOGIN_PER_MINUTE:-5}
-      UPI_RATELIMIT_SENDPERMINUTE: ${SEND_PER_MINUTE:-10}
       UPI_RATELIMIT_INGESTPERMINUTE: ${INGEST_PER_MINUTE:-60}
       UPI_RATELIMIT_APIPERMINUTE: ${API_PER_MINUTE:-300}
-    ports:
-      - "127.0.0.1:${APP_PORT:-8080}:8080"   # APP_PORT=8088 if 8080 is busy. 9081 (health/metrics) stays internal
     volumes:
-      - appkeys:/app/keys         # server RSA keypair survives container rebuilds
+      - appkeys:/app/keys         # server RSA keypair, shared by every replica (generated once)
+    deploy:
+      replicas: ${PAYMENT_REPLICAS:-2}
+      resources:
+        limits: { memory: 640m }
+    restart: unless-stopped
+
+  settlement-worker:
+    <<: *payment
+    environment:
+      <<: *payment-env
+      WORKER_ENABLED: "true"         # consumes upi.settlement.q
+    deploy:
+      replicas: ${WORKER_REPLICAS:-1}
+      resources:
+        limits: { memory: 640m }
+
+  mesh-simulator:
+    profiles: ["app"]
+    build: { context: services/mesh-simulator, dockerfile: ../../Dockerfile }
+    image: upimesh/mesh-simulator:local
+    depends_on:
+      redis: { condition: service_healthy }
+    environment:
+      BANK_URL: http://gateway:8080  # through the gateway, like a real phone
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
     deploy:
       resources:
-        limits: { memory: 768m }
+        limits: { memory: 384m }
+    restart: unless-stopped
+
+  notification-service:
+    profiles: ["app"]
+    build: { context: services/notification-service, dockerfile: ../../Dockerfile }
+    image: upimesh/notification-service:local
+    depends_on:
+      redis:    { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+    deploy:
+      replicas: ${NOTIFY_REPLICAS:-2}
+      resources:
+        limits: { memory: 384m }
+    restart: unless-stopped
+
+  # API gateway + load balancer. The only service with a host port.
+  gateway:
+    profiles: ["app"]
+    image: nginxinc/nginx-unprivileged:1.29-alpine
+    container_name: upimesh-gateway
+    depends_on:
+      payment-service:      { condition: service_healthy }
+      mesh-simulator:       { condition: service_healthy }
+      notification-service: { condition: service_healthy }
+    environment:
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx   # the template is a whole nginx.conf
+      DNS_RESOLVER: 127.0.0.11                # Docker's internal DNS
+      SVC_SUFFIX: ""
+      GATEWAY_RPS: ${GATEWAY_RPS:-100}
+    volumes:
+      - ./gateway/nginx.conf.template:/etc/nginx/templates/nginx.conf.template:ro
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"   # APP_PORT=8088 if 8080 is busy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/gateway/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits: { memory: 64m }
     restart: unless-stopped
 
   # ------------------------------------------------------------- monitoring

@@ -2,7 +2,7 @@ package com.demo.upimesh.queue;
 
 import com.demo.upimesh.service.BridgeIngestionService;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 
 /**
@@ -15,9 +15,13 @@ import org.springframework.stereotype.Component;
  * An exception = "not done": Spring retries 3 times with back-off
  * (spring.rabbitmq.listener.simple.retry.*), then rejects the message and
  * RabbitMQ moves it to the dead-letter queue.
+ *
+ * Roles (same image): with upi.worker.enabled=false (env WORKER_ENABLED) an
+ * instance only serves the API; the settlement-worker deployment runs with it
+ * on, and is scaled on its own (CPU-bound: RSA decrypt + BCrypt PIN check).
  */
 @Component
-@ConditionalOnProperty(name = "upi.ingest.mode", havingValue = "async", matchIfMissing = true)
+@ConditionalOnExpression("'${upi.ingest.mode:async}' == 'async' and ${upi.worker.enabled:true}")
 public class SettlementWorker {
 
     private final BridgeIngestionService pipeline;

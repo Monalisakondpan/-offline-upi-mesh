@@ -1,4 +1,4 @@
-# Prometheus pulls ("scrapes") metrics from the app every 15 seconds.
+# Prometheus pulls ("scrapes") metrics from every service replica every 15 seconds.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -7,15 +7,41 @@ rule_files:
   - /etc/prometheus/alerts.yml
 
 scrape_configs:
+  # payment-service and settlement-worker (same app, two roles). Docker's DNS
+  # returns one address per replica, so every replica is scraped, and scaling
+  # up or down is picked up within 30 s without touching this file.
   - job_name: upi-mesh
     metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [payment-service, settlement-worker]
+        type: A
+        port: 9081
+        refresh_interval: 30s
     static_configs:
-      # The app running in Docker Compose (docker compose --profile app ...)
-      - targets: ["app:9081"]
-        labels: { instance: docker }
-      # The app running on the host with `mvnw spring-boot:run`
+      # payment-service running on the host with `mvnw spring-boot:run`
       - targets: ["host.docker.internal:9081"]
-        labels: { instance: host }
+        labels: { role: host }
+    relabel_configs:
+      # role="payment-service" or "settlement-worker", from the DNS name
+      - source_labels: [__meta_dns_name]
+        regex: (.+)
+        target_label: role
+
+  - job_name: mesh-simulator
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [mesh-simulator]
+        type: A
+        port: 9081
+        refresh_interval: 30s
+
+  - job_name: notification-service
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [notification-service]
+        type: A
+        port: 9081
+        refresh_interval: 30s
 
   # RabbitMQ's built-in Prometheus plugin. The "detailed" endpoint gives
   # per-queue numbers (settlement queue vs dead-letter queue).

@@ -1,10 +1,13 @@
 #
-# Two-stage build:
-#   1. "build" compiles the app with Maven (JDK, Maven, sources: ~860 MB, thrown away).
+# One Dockerfile for every Spring Boot service in this repo. Two stages:
+#   1. "build" compiles the service with Maven (JDK, Maven, sources: thrown away).
 #   2. the final image holds only a Java runtime and the app, run as a non-root user.
 #
-# Build:  docker build -t upi-offline-mesh .
-# Run:    docker compose --profile app up -d   (needs PostgreSQL + Redis, see docker-compose.yml)
+# Build context = the service's folder:
+#   docker build -t upimesh/payment-service .                                  (repo root)
+#   docker build -t upimesh/mesh-simulator -f Dockerfile services/mesh-simulator
+#   docker build -t upimesh/notification-service -f Dockerfile services/notification-service
+# Normally docker compose / CI build them (docker-compose.yml, .github/workflows/ci.yml).
 
 # ---------------------------------------------------------------- 1. build
 FROM maven:3-eclipse-temurin-21 AS build
@@ -16,7 +19,7 @@ COPY src src
 # Tests run in CI, not in the image build.
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -q -DskipTests -Djacoco.skip=true package \
- && java -Djarmode=tools -jar target/upi-offline-mesh-*.jar extract --layers --launcher --destination extracted
+ && java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination extracted
 
 # --------------------------------------------------------------- 2. runtime
 FROM eclipse-temurin:21-jre-alpine
@@ -40,7 +43,7 @@ ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError" \
     SPRING_PROFILES_ACTIVE=docker \
     KEY_DIR=/app/keys
 
-# 8080: API + dashboard. 9081: health checks and metrics (internal only).
+# 8080: HTTP. 9081: health checks and metrics (internal only).
 EXPOSE 8080 9081
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=5 \

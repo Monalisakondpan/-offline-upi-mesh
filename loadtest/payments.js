@@ -10,11 +10,12 @@
 //
 // Queue mode (default): uploads return 202 ACCEPTED and workers settle them from
 // RabbitMQ. teardown() then waits for the queue to drain and takes the final
-// outcomes from the app's own Prometheus metrics (MGMT_URL), so the run only
-// passes if every accepted payment really settled.
+// outcomes from the ledger itself (GET /api/admin/stats, read from the database,
+// so the answer is the same whichever replica serves it). The run only passes
+// if every accepted payment really finished.
 //
-// Run (see docs/load-testing.md), inside the app container's network:
-//   docker run --rm --network container:upimesh-app -v "$PWD/loadtest:/scripts:ro" \
+// Run (see docs/load-testing.md), through the gateway like every other client:
+//   docker run --rm --network container:upimesh-gateway -v "$PWD/loadtest:/scripts:ro" \
 //     grafana/k6:1.4.2 run -e BASE_URL=http://localhost:8080 /scripts/payments.js
 import http from 'k6/http';
 import { check, sleep } from 'k6';
@@ -26,11 +27,14 @@ const RATE = Number(__ENV.RATE || 20);          // payments per second
 const DURATION = __ENV.DURATION || '1m';
 const PIN_1234_SHA256 = '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
 const USERS = ['alice', 'bob', 'carol', 'dave'];
-const MGMT = __ENV.MGMT_URL || 'http://localhost:9081';   // app management port (metrics)
 const DRAIN_TIMEOUT_S = Number(__ENV.DRAIN_TIMEOUT || 120);
 
 const drainSeconds = new Trend('queue_drain_seconds');
 const unfinished = new Counter('payments_unfinished_after_drain');
+// Final outcomes according to the ledger, after the queue drained
+const ledgerSettled = new Counter('ledger_settled');
+const ledgerRejected = new Counter('ledger_rejected');
+const ledgerFailed = new Counter('ledger_failed');
 
 const outcomes = {
   ACCEPTED: new Counter('payments_accepted'),
@@ -58,7 +62,8 @@ export const options = {
     checks: ['rate>0.99'],
     payments_error: ['count==0'],
     payments_invalid: ['count==0'],
-    payments_settled: ['count>0'],   // a run that sends nothing must not pass
+    ledger_settled: ['count>0'],     // a run that settles nothing must not pass
+    ledger_failed: ['count==0'],     // no tampered / stale packets in a clean run
     payments_unfinished_after_drain: ['count==0'],
   },
 };
@@ -72,40 +77,39 @@ export function setup() {
     tokens[u] = res.json('accessToken');
   }
   const key = http.get(`${BASE}/api/server-key`).json('publicKey');
-  return { tokens, key, before: finalOutcomes() };
+  const admin = http.post(`${BASE}/api/auth/login`, JSON.stringify({ username: 'admin', password: 'admin1234' }),
+    { headers: { 'Content-Type': 'application/json' } }).json('accessToken');
+  return { tokens, key, admin, before: ledgerStats(admin) };
 }
 
-// Sum of upi_ingest_total by outcome, read from the app's Prometheus endpoint.
-function finalOutcomes() {
-  const res = http.get(`${MGMT}/actuator/prometheus`, { tags: { endpoint: 'metrics' } });
-  const sums = {};
-  if (res.status !== 200) return sums;
-  for (const line of res.body.split('\n')) {
-    const m = line.match(/^upi_ingest_total\{[^}]*outcome="([A-Z_]+)"[^}]*\} ([0-9.eE+]+)$/);
-    if (m) sums[m[1]] = (sums[m[1]] || 0) + Number(m[2]);
-  }
-  return sums;
+// Payments per state, from the database (any replica gives the same answer).
+function ledgerStats(adminToken) {
+  const res = http.get(`${BASE}/api/admin/stats`,
+    { headers: { Authorization: `Bearer ${adminToken}` }, tags: { endpoint: 'stats' } });
+  if (res.status !== 200) throw new Error(`stats failed: ${res.status}`);
+  return res.json();
 }
 
 export function teardown(data) {
-  const delta = (now, o) => (now[o] || 0) - (data.before[o] || 0);
+  const delta = (now, s) => now.byStatus[s] - data.before.byStatus[s];
   const start = Date.now();
-  let now = finalOutcomes();
-  const accepted = delta(now, 'ACCEPTED');
-  if (accepted === 0) return;   // sync mode: outcomes were counted per request
-  const done = (n) => delta(n, 'SETTLED') + delta(n, 'REJECTED') + delta(n, 'INVALID');
-  while (done(now) < accepted && (Date.now() - start) / 1000 < DRAIN_TIMEOUT_S) {
+  let now = ledgerStats(data.admin);
+  const recorded = now.total - data.before.total;
+  if (recorded === 0) return;
+  // Compared with the start: payments already stuck before this run are not ours.
+  while (now.inFlight > data.before.inFlight && (Date.now() - start) / 1000 < DRAIN_TIMEOUT_S) {
     sleep(0.5);
-    now = finalOutcomes();
+    now = ledgerStats(data.admin);
   }
   drainSeconds.add((Date.now() - start) / 1000);
-  outcomes.SETTLED.add(delta(now, 'SETTLED'));
-  outcomes.REJECTED.add(delta(now, 'REJECTED'));
-  outcomes.INVALID.add(delta(now, 'INVALID'));
-  unfinished.add(Math.max(0, accepted - done(now)));
-  console.log(`queue mode: ${accepted} accepted, ${delta(now, 'SETTLED')} settled, ` +
-              `drained ${((Date.now() - start) / 1000).toFixed(1)} s after the last upload`);
+  ledgerSettled.add(delta(now, 'SETTLED'));
+  ledgerRejected.add(delta(now, 'REJECTED'));
+  ledgerFailed.add(delta(now, 'FAILED'));
+  unfinished.add(Math.max(0, now.inFlight - data.before.inFlight));
+  console.log(`${recorded} payments recorded: ${delta(now, 'SETTLED')} settled, ${delta(now, 'REJECTED')} rejected, ` +
+              `${delta(now, 'FAILED')} failed; queue drained ${((Date.now() - start) / 1000).toFixed(1)} s after the last upload`);
 }
+
 
 let rsaKey; // imported once per VU
 

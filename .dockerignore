@@ -11,3 +11,6 @@ monitoring
 loadtest
 *.md
 .env
+services
+k8s
+gateway

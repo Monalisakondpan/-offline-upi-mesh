@@ -1,5 +1,8 @@
 package com.demo.upimesh.controller;
 
+import com.demo.upimesh.model.TransactionRepository;
+import com.demo.upimesh.model.TransactionStatus;
+import com.demo.upimesh.service.IdempotencyService;
 import com.demo.upimesh.jobs.ReconciliationService;
 import com.demo.upimesh.model.OutboxRepository;
 import com.demo.upimesh.queue.QueueConfig;
@@ -24,13 +27,54 @@ public class OperationsController {
     private final OutboxRepository outbox;
     private final BridgeIngestionService bridge;
     private final ObjectProvider<AmqpAdmin> amqpAdmin;
+    private final TransactionRepository transactions;
+    private final IdempotencyService idempotency;
 
     public OperationsController(ReconciliationService reconciliation, OutboxRepository outbox,
-                                BridgeIngestionService bridge, ObjectProvider<AmqpAdmin> amqpAdmin) {
+                                BridgeIngestionService bridge, ObjectProvider<AmqpAdmin> amqpAdmin,
+                                TransactionRepository transactions, IdempotencyService idempotency) {
         this.reconciliation = reconciliation;
         this.outbox = outbox;
         this.bridge = bridge;
         this.amqpAdmin = amqpAdmin;
+        this.transactions = transactions;
+        this.idempotency = idempotency;
+    }
+
+    /**
+     * Payments per state, read from the database: the same answer whichever
+     * replica serves the request (per-instance metrics are not). The load test
+     * uses it to wait until every accepted payment has finished.
+     */
+    @GetMapping("/stats")
+    public Map<String, Object> stats() {
+        Map<String, Long> byStatus = new LinkedHashMap<>();
+        for (TransactionStatus s : TransactionStatus.values()) {
+            byStatus.put(s.name(), 0L);
+        }
+        for (Object[] row : transactions.countGroupedByStatus()) {
+            byStatus.put(((TransactionStatus) row[0]).name(), (Long) row[1]);
+        }
+        long inFlight = byStatus.get("RECEIVED") + byStatus.get("DECRYPTED");
+        return Map.of("byStatus", byStatus, "inFlight", inFlight,
+                "total", byStatus.values().stream().mapToLong(Long::longValue).sum());
+    }
+
+    /**
+     * Forget the fast duplicate-check cache (Redis). Called by mesh-simulator's
+     * "reset" so a demo can be replayed. The database still refuses true
+     * duplicates (unique packet hash), so this cannot cause double payments.
+     */
+    @PostMapping("/idempotency/clear")
+    public Map<String, Object> clearIdempotencyCache() {
+        long before = idempotency.size();
+        idempotency.clear();
+        return Map.of("cleared", before);
+    }
+
+    @GetMapping("/idempotency")
+    public Map<String, Object> idempotencyCache() {
+        return Map.of("size", idempotency.size());
     }
 
     /** Run the ledger reconciliation now instead of waiting for the schedule. */

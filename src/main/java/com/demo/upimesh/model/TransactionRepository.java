@@ -26,6 +26,23 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
 
     Optional<Transaction> findByPacketHash(String packetHash);
 
+    /**
+     * Unfinished payments older than {@code before} that nothing will ever finish:
+     * no outbox entry to re-send (the relay and rescue jobs only see those).
+     */
+    @Query("""
+            select t.id from Transaction t
+            where t.status in (com.demo.upimesh.model.TransactionStatus.RECEIVED,
+                               com.demo.upimesh.model.TransactionStatus.DECRYPTED)
+              and t.receivedAt < :before
+              and not exists (select 1 from OutboxEntry o where o.transactionId = t.id)
+            order by t.id""")
+    List<Long> findAbandoned(@Param("before") java.time.Instant before, org.springframework.data.domain.Limit limit);
+
+    /** [status, count] rows: how many payments are in each state. */
+    @Query("select t.status, count(t) from Transaction t group by t.status")
+    List<Object[]> countGroupedByStatus();
+
     boolean existsByPacketHash(String packetHash);
 
     /**

@@ -16,8 +16,8 @@ import org.springframework.context.annotation.Configuration;
  *                                         ▼
  *                   [upi.settlement.dlx] ─► upi.settlement.dlq   (inspect / replay by hand)
  *
- *  worker finished ─► [upi.events] ─► one temporary queue per app instance ─► WebSocket clients
- *                       fanout
+ *  worker finished ─► [upi.events] ─► notification-service (one temporary queue per replica)
+ *                       fanout             ─► WebSocket clients
  * </pre>
  *
  * Quorum queues are replicated (Raft) and durable: the recommended queue type
@@ -71,17 +71,6 @@ public class QueueConfig {
     @Bean
     FanoutExchange eventsExchange() {
         return new FanoutExchange(EVENTS_EXCHANGE);
-    }
-
-    /** Exclusive, auto-deleted, server-named: disappears when this instance stops. */
-    @Bean
-    Queue paymentEventsQueue() {
-        return new AnonymousQueue(new Base64UrlNamingStrategy("upi.events.instance-"));
-    }
-
-    @Bean
-    Binding paymentEventsBinding() {
-        return BindingBuilder.bind(paymentEventsQueue()).to(eventsExchange());
     }
 
     /** Messages as readable JSON (visible in the RabbitMQ management UI). */

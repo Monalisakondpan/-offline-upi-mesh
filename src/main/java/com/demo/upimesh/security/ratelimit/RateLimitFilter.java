@@ -25,15 +25,17 @@ import java.io.IOException;
  * | Endpoint                  | Key           | Why                                |
  * |---------------------------|---------------|------------------------------------|
  * | POST /api/auth/login      | client IP     | slows down password guessing       |
- * | POST /api/demo/send       | user          | one user cannot flood the mesh     |
  * | POST /api/bridge/ingest   | user (bridge) | one bridge cannot flood the server |
  * | any other /api/**         | user or IP    | general abuse protection           |
  *
  * If Redis is unreachable the request is allowed (fail open) and a warning is
  * logged: an outage of the limiter should not take payments down with it.
  *
- * Client IP is request.getRemoteAddr(). Behind a load balancer (a later phase)
- * this must come from a trusted X-Forwarded-For header instead.
+ * Client IP is request.getRemoteAddr(). Behind the gateway, Tomcat replaces it
+ * with the client address from X-Forwarded-For, but only when the request
+ * comes from a private network address (server.forward-headers-strategy=native),
+ * so a caller on the internet cannot pick their own rate-limit bucket.
+ * The gateway adds a coarse per-IP limit of its own in front (gateway/nginx.conf).
  */
 public class RateLimitFilter extends OncePerRequestFilter {
 
@@ -67,9 +69,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (post && path.equals("/api/auth/login")) {
             bucket = "login:ip:" + request.getRemoteAddr();
             limit = Limit.perMinute(props.loginPerMinute());
-        } else if (post && path.equals("/api/demo/send")) {
-            bucket = "send:" + caller;
-            limit = Limit.perMinute(props.sendPerMinute());
         } else if (post && path.equals("/api/bridge/ingest")) {
             bucket = "ingest:" + caller;
             limit = Limit.perMinute(props.ingestPerMinute());

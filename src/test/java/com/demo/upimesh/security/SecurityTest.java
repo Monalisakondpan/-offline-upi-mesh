@@ -1,5 +1,7 @@
 package com.demo.upimesh.security;
 
+import com.demo.upimesh.model.MeshPacket;
+import com.demo.upimesh.service.DemoService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -11,6 +13,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import java.math.BigDecimal;
 import java.util.Base64;
 
 import static org.hamcrest.Matchers.*;
@@ -25,6 +28,7 @@ class SecurityTest {
 
     @Autowired private MockMvc mvc;
     @Autowired private ObjectMapper json;
+    @Autowired private DemoService demo;
 
     // ---------------------------------------------------------- authentication
 
@@ -97,61 +101,47 @@ class SecurityTest {
     }
 
     @Test
-    void userCannotSendFromSomeoneElsesAccount() throws Exception {
-        mvc.perform(post("/api/demo/send").header("Authorization", bearer("alice", "demo1234"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"senderVpa\":\"bob@demo\",\"receiverVpa\":\"alice@demo\",\"amount\":100,\"pin\":\"1234\"}"))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.message", containsString("own account")));
-    }
-
-    @Test
-    void userCanSendFromOwnAccount() throws Exception {
-        mvc.perform(post("/api/demo/send").header("Authorization", bearer("alice", "demo1234"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"receiverVpa\":\"bob@demo\",\"amount\":10,\"pin\":\"1234\"}"))
+    void onlyAdminCanClearTheDuplicateCacheOrSeeStats() throws Exception {
+        mvc.perform(post("/api/admin/idempotency/clear").header("Authorization", bearer("bob", "demo1234")))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/admin/idempotency/clear").header("Authorization", bearer("admin", "admin1234")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.cleared").isNumber());
+        mvc.perform(get("/api/admin/stats").header("Authorization", bearer("carol", "demo1234")))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/stats").header("Authorization", bearer("admin", "admin1234")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.injectedAt").value("phone-sender"));
+                .andExpect(jsonPath("$.byStatus.SETTLED").isNumber())
+                .andExpect(jsonPath("$.inFlight").isNumber());
     }
 
     @Test
-    void adminHasNoAccountSoCannotSendMoney() throws Exception {
-        mvc.perform(post("/api/demo/send").header("Authorization", bearer("admin", "admin1234"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"receiverVpa\":\"bob@demo\",\"amount\":10,\"pin\":\"1234\"}"))
-                .andExpect(status().isForbidden());
+    void everyResponseSaysWhichReplicaServedItAndEchoesTheRequestId() throws Exception {
+        mvc.perform(get("/api/server-key").header("X-Request-ID", "req-123"))
+                .andExpect(header().exists("X-Served-By"))
+                .andExpect(header().string("X-Request-ID", "req-123"));
+        // A request id that could inject into logs or headers is not echoed.
+        mvc.perform(get("/api/server-key").header("X-Request-ID", "bad id\r\nX: y"))
+                .andExpect(header().doesNotExist("X-Request-ID"));
     }
 
     @Test
-    void onlyAdminCanResetTheMesh() throws Exception {
-        mvc.perform(post("/api/mesh/reset").header("Authorization", bearer("bob", "demo1234")))
-                .andExpect(status().isForbidden());
-        mvc.perform(post("/api/mesh/reset").header("Authorization", bearer("admin", "admin1234")))
-                .andExpect(status().isOk());
-    }
-
-    @Test
-    void invalidSendRequestIsA400WithAReason() throws Exception {
-        mvc.perform(post("/api/demo/send").header("Authorization", bearer("alice", "demo1234"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"receiverVpa\":\"bob@demo\",\"amount\":0,\"pin\":\"12\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("validation_failed"))
-                .andExpect(jsonPath("$.fields.amount").exists())
-                .andExpect(jsonPath("$.fields.pin").exists());
+    void meshAndWebSocketPathsAreNotServedHere() throws Exception {
+        // They belong to mesh-simulator and notification-service (the gateway routes them).
+        mvc.perform(post("/api/demo/send").header("Authorization", bearer("alice", "demo1234")))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/ws")).andExpect(status().isUnauthorized());
     }
 
     @Test
     void usersSeeOnlyTheirOwnTransactions() throws Exception {
         String alice = bearer("alice", "demo1234");
         String dave = bearer("dave", "demo1234");
-        // Alice pays Bob through the mesh.
-        mvc.perform(post("/api/demo/send").header("Authorization", alice).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"receiverVpa\":\"bob@demo\",\"amount\":5,\"pin\":\"1234\"}")).andExpect(status().isOk());
-        mvc.perform(post("/api/mesh/gossip").header("Authorization", alice)).andExpect(status().isOk());
-        String flush = mvc.perform(post("/api/mesh/flush").header("Authorization", alice))
+        // Alice's phone encrypts a payment to Bob; a bridge uploads it.
+        MeshPacket packet = demo.createPacket("alice@demo", "bob@demo", new BigDecimal("5"), "1234", 5);
+        String upload = mvc.perform(post("/api/bridge/ingest").header("Authorization", alice)
+                        .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(packet)))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        long txId = json.readTree(flush).get("results").get(0).get("transactionId").asLong();
+        long txId = json.readTree(upload).get("transactionId").asLong();
 
         mvc.perform(get("/api/transactions/" + txId).header("Authorization", alice)).andExpect(status().isOk());
         mvc.perform(get("/api/transactions/" + txId).header("Authorization", bearer("bob", "demo1234")))

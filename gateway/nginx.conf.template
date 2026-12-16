@@ -1,0 +1,139 @@
+# API gateway + load balancer for the UPI mesh services.
+#
+#   /api/mesh/**, /api/demo/**  ─► mesh-simulator        (1 replica: holds the simulated phones)
+#   /ws                         ─► notification-service  (WebSocket upgrade, long-lived)
+#   everything else             ─► payment-service       (2+ replicas, least connections)
+#
+# The same template runs in Docker Compose and in Kubernetes. On start the nginx
+# image fills in the ${VARIABLES} from the environment (envsubst):
+#   DNS_RESOLVER  Docker: 127.0.0.11   Kubernetes: kube-dns.kube-system.svc.cluster.local
+#   SVC_SUFFIX    Docker: (empty)      Kubernetes: .upimesh.svc.cluster.local
+#   GATEWAY_RPS   requests per second per client IP
+#
+# Load balancing: Docker's and Kubernetes' DNS return one address per replica
+# (Kubernetes: one ClusterIP that balances again at L4). "resolve" re-reads DNS
+# while running, so scaling up or down needs no gateway restart.
+
+worker_processes auto;
+pid /tmp/nginx.pid;                       # runs as a non-root user
+events { worker_connections 4096; }
+
+http {
+    # --- non-root friendly temp paths
+    client_body_temp_path /tmp/client_body;
+    proxy_temp_path       /tmp/proxy;
+    fastcgi_temp_path     /tmp/fastcgi;
+    uwsgi_temp_path       /tmp/uwsgi;
+    scgi_temp_path        /tmp/scgi;
+
+    resolver ${DNS_RESOLVER} valid=10s ipv6=off;
+    resolver_timeout 2s;
+
+    server_tokens off;
+    client_max_body_size 64k;             # a packet is ~1 KB; refuse anything silly early
+
+    # One JSON object per request: which replica answered and how long it took.
+    log_format json escape=json '{"time":"$time_iso8601","request_id":"$request_id",'
+        '"client":"$remote_addr","method":"$request_method","uri":"$uri","status":$status,'
+        '"bytes":$body_bytes_sent,"duration_s":$request_time,'
+        '"upstream":"$upstream_addr","upstream_s":"$upstream_response_time"}';
+    access_log /dev/stdout json;
+    error_log /dev/stderr warn;
+
+    # --- Gateway rate limits, per client IP (the services add per-user limits behind this)
+    limit_req_zone $binary_remote_addr zone=per_ip:10m   rate=${GATEWAY_RPS}r/s;
+    limit_req_zone $binary_remote_addr zone=send_ip:10m  rate=30r/m;
+    limit_req_status 429;
+    limit_conn_zone $binary_remote_addr zone=conn_ip:10m;
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      close;
+    }
+
+    upstream payment_service {
+        zone payment_service 64k;
+        least_conn;
+        server payment-service${SVC_SUFFIX}:8080 resolve max_fails=3 fail_timeout=10s;
+        keepalive 32;
+    }
+    upstream mesh_simulator {
+        zone mesh_simulator 64k;
+        server mesh-simulator${SVC_SUFFIX}:8080 resolve;
+        keepalive 8;
+    }
+    upstream notification_service {
+        zone notification_service 64k;
+        least_conn;                       # spread long-lived sockets evenly
+        server notification-service${SVC_SUFFIX}:8080 resolve;
+    }
+
+    server {
+        listen 8080;
+
+        # Every request gets an id (or keeps the caller's), forwarded to the
+        # services, logged by them, and returned to the caller.
+        set $rid $http_x_request_id;
+        if ($rid !~ "^[A-Za-z0-9-]{1,64}$") { set $rid $request_id; }
+        add_header X-Request-ID $rid always;
+        proxy_hide_header X-Request-ID;      # the services echo it too: send it once
+
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Request-ID      $rid;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection        "";
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 30s;
+        # A replica that fails or times out on an idempotent request: try another one.
+        proxy_next_upstream error timeout http_502 http_503;
+        proxy_next_upstream_tries 2;
+
+        limit_req  zone=per_ip burst=200 nodelay;
+        limit_conn conn_ip 200;
+
+        location = /gateway/health {
+            access_log off;
+            default_type text/plain;
+            return 200 "ok\n";
+        }
+
+        # Sending money from the simulated phone: stricter per-IP limit.
+        location = /api/demo/send {
+            limit_req zone=send_ip burst=10 nodelay;
+            proxy_next_upstream off;      # never send a payment twice
+            proxy_pass http://mesh_simulator;
+        }
+
+        location /api/mesh/ {
+            proxy_next_upstream off;      # flush uploads payments: not safe to repeat blindly
+            proxy_pass http://mesh_simulator;
+        }
+
+        location = /ws {
+            # proxy_set_header here REPLACES the server-level list (nginx does not
+            # merge them), so the common headers are repeated.
+            proxy_set_header Host              $host;
+            proxy_set_header X-Request-ID      $rid;
+            proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Upgrade           $http_upgrade;
+            proxy_set_header Connection        $connection_upgrade;
+            proxy_read_timeout 1h;        # STOMP heartbeats keep it alive
+            proxy_send_timeout 1h;
+            proxy_pass http://notification_service;
+        }
+
+        # Uploads are idempotent at the bank (ciphertext hash), but a retry on
+        # another replica would still be a second request: let the phone retry.
+        location = /api/bridge/ingest {
+            proxy_next_upstream off;
+            proxy_pass http://payment_service;
+        }
+
+        location / {
+            proxy_pass http://payment_service;
+        }
+    }
+}
