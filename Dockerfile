@@ -10,7 +10,7 @@
 # Normally docker compose / CI build them (docker-compose.yml, .github/workflows/ci.yml).
 
 # ---------------------------------------------------------------- 1. build
-FROM maven:3-eclipse-temurin-21 AS build
+FROM maven:3-eclipse-temurin-26 AS build
 WORKDIR /build
 
 COPY pom.xml .
