@@ -97,7 +97,22 @@
         }
         .eye:hover { background: #30363d; }
         .eye:focus-visible { outline: 2px solid #58a6ff; }
+        /* live updates (WebSocket) */
+        .live { font-size: 12px; margin-right: 10px; padding: 2px 8px; border-radius: 10px; border: 1px solid #30363d; }
+        .live.on  { color: #56d364; border-color: #2ea043; }
+        .live.off { color: #8b949e; }
+        #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }
+        .toast {
+            background: #161b22; border: 1px solid #30363d; border-left: 4px solid #58a6ff; border-radius: 6px;
+            padding: 10px 14px; font-size: 14px; max-width: 360px; box-shadow: 0 4px 12px #0008;
+            animation: toastin .25s ease-out;
+        }
+        .toast.SETTLED { border-left-color: #2ea043; }
+        .toast.REJECTED, .toast.FAILED { border-left-color: #da3633; }
+        @keyframes toastin { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
     </style>
+    <!-- STOMP client, served by this server from a webjar: the page needs no internet -->
+    <script src="/webjars/stomp__stompjs/bundles/stomp.umd.min.js"></script>
 </head>
 <body>
 <div class="container">
@@ -137,6 +152,7 @@
                 </p>
             </div>
             <div>
+                <span id="live" class="live off" title="Live updates over WebSocket">● offline</span>
                 <span id="who"></span>
                 <button class="ghost small-btn" onclick="logout()">Log out</button>
             </div>
@@ -200,6 +216,9 @@
                     <tbody></tbody>
                 </table>
                 <p class="small" id="cacheInfo"></p>
+                <p class="small" id="pipelineInfo"></p>
+                <button id="btn-reconcile" class="ghost small-btn" onclick="reconcile()">🧮 Reconcile ledger now</button>
+                <span class="small">(also runs automatically every 5 min)</span>
             </div>
         </div>
 
@@ -226,6 +245,8 @@
         </div>
     </div>
 </div>
+
+<div id="toasts" aria-live="polite"></div>
 
 <script>
 // ------------------------------------------------------------------ helpers
@@ -312,6 +333,7 @@ function endSession(message) {
     session = null;
     sessionStorage.removeItem('upi-session');
     clearInterval(refreshTimer);
+    disconnectLive();
     show('app-view', false);
     show('login-view', true);
     document.getElementById('login-error').textContent = message;
@@ -344,8 +366,77 @@ async function startApp() {
             .join('');
     }
     await refresh();
+    connectLive();
+    // Live events push changes instantly; polling stays as a slow safety net
+    // (mesh devices are not pushed, and a WebSocket can drop).
     clearInterval(refreshTimer);
-    refreshTimer = setInterval(() => refresh().catch(() => {}), 3000);
+    refreshTimer = setInterval(() => refresh().catch(() => {}), 5000);
+}
+
+// ------------------------------------------------------------ live updates
+// One STOMP-over-WebSocket connection. The JWT goes in the CONNECT frame;
+// the server only ever sends a user their own payments (admins: all).
+let stompClient = null;
+
+function setLive(on) {
+    const el = document.getElementById('live');
+    el.className = 'live ' + (on ? 'on' : 'off');
+    el.textContent = on ? '● live' : '● reconnecting…';
+}
+
+function connectLive() {
+    disconnectLive();
+    if (!window.StompJs || !session) return;
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    stompClient = new StompJs.Client({
+        brokerURL: proto + location.host + '/ws',
+        connectHeaders: { Authorization: 'Bearer ' + session.accessToken },
+        reconnectDelay: 3000,
+        heartbeatIncoming: 10000,
+        heartbeatOutgoing: 10000,
+    });
+    stompClient.onConnect = () => {
+        setLive(true);
+        const dest = session.role === 'ADMIN' ? '/topic/ledger' : '/user/queue/payments';
+        stompClient.subscribe(dest, frame => onPaymentEvent(JSON.parse(frame.body)));
+        log('🟢 Live updates connected (WebSocket)');
+    };
+    stompClient.onWebSocketClose = () => setLive(false);
+    stompClient.onStompError = frame => { setLive(false); log('⚠️ Live updates: ' + frame.headers.message); };
+    stompClient.activate();
+}
+
+function disconnectLive() {
+    if (stompClient) { stompClient.deactivate(); stompClient = null; }
+    const el = document.getElementById('live');
+    if (el) { el.className = 'live off'; el.textContent = '● offline'; }
+}
+
+function onPaymentEvent(e) {
+    const amt = money(e.amount);
+    const me = session && session.vpa;
+    let text;
+    if (e.status === 'SETTLED') {
+        text = e.receiverVpa === me ? `💰 ${amt} received from ${esc(e.senderVpa)}`
+             : e.senderVpa === me   ? `✅ Your ${amt} to ${esc(e.receiverVpa)} is settled`
+             : `✅ #${esc(e.transactionId)} ${esc(e.senderVpa)} → ${esc(e.receiverVpa)} ${amt} settled`;
+    } else if (e.status === 'REJECTED') {
+        text = `⛔ #${esc(e.transactionId)} ${e.senderVpa === me ? 'your payment' : 'payment'} of ${amt} rejected (${esc(e.reason)})`;
+    } else {
+        text = `🚫 #${esc(e.transactionId)} packet failed (${esc(e.reason)})`;
+    }
+    text += ` <span class="small">· ${esc(e.processingMillis)} ms after upload</span>`;
+    toast(e.status, text);
+    log('🔔 ' + text.replace(/<[^>]+>/g, ''));
+    refresh().then(() => flash('#tx-' + CSS.escape(String(e.transactionId)))).catch(() => {});
+}
+
+function toast(kind, html) {
+    const el = document.createElement('div');
+    el.className = 'toast ' + kind;
+    el.innerHTML = html;
+    document.getElementById('toasts').appendChild(el);
+    setTimeout(() => el.remove(), 6000);
 }
 
 // --------------------------------------------------------------- rendering
@@ -380,6 +471,11 @@ async function refresh() {
         `).join('');
         document.getElementById('cacheInfo').textContent =
             `Idempotency cache (Redis) holds ${m.idempotencyCacheSize} packet hash(es).`;
+        const pl = await api('GET', '/api/admin/pipeline');
+        document.getElementById('pipelineInfo').textContent = pl.settlementQueue
+            ? `Queue: ${pl.settlementQueue.messages ?? '?'} waiting, ${pl.settlementQueue.consumers ?? '?'} workers · ` +
+              `dead-letter: ${pl.deadLetterQueue.messages ?? '?'} · outbox unpublished: ${pl.outboxUnpublished}`
+            : `Settlement mode: ${pl.mode}`;
     } else {
         const me = await api('GET', '/api/me');
         const a = me.account;
@@ -498,16 +594,33 @@ function flushBridges() {
         }
         const count = o => r.results.filter(x => x.outcome === o).length;
         const parts = [
+            ['ACCEPTED', '📥 accepted by the bank'],
             ['SETTLED', '✅ settled'], ['REJECTED', '⛔ rejected'], ['INVALID', '🚫 invalid'],
             ['DUPLICATE_DROPPED', '♻️ duplicate (ignored)'], ['ERROR', '⚠️ error, retry later']
         ].filter(([o]) => count(o) > 0).map(([o, text]) => `${count(o)} ${text}`);
         const reasons = r.results.filter(x => x.reason).map(x => esc(x.reason));
-        setStatus(count('SETTLED') > 0 || count('DUPLICATE_DROPPED') > 0 ? 'ok' : 'error',
+        const queued = count('ACCEPTED') > 0;
+        setStatus(queued || count('SETTLED') > 0 || count('DUPLICATE_DROPPED') > 0 ? 'ok' : 'error',
             `📡 Uploaded ${r.uploadsAttempted} packet(s): ${parts.join(', ')}` +
             (reasons.length ? ` (reason: ${[...new Set(reasons)].join(', ')})` : '') +
-            '. See the balances and the ledger below.',
+            (queued ? '. The bridge got its receipt (202 Accepted); a worker settles the payment from the ' +
+                      'queue in the background, and the result pops up here live 🔔.'
+                    : '. See the balances and the ledger below.'),
             'upload again to see duplicates being ignored, or send another payment.');
         r.results.forEach(x => { if (x.transactionId > 0) flash('#tx-' + x.transactionId); });
+    });
+}
+
+function reconcile() {
+    return runAction('btn-reconcile', 'Checking…', async () => {
+        const r = await api('POST', '/api/admin/reconcile');
+        const bad = r.details.filter(d => !d.ok);
+        setStatus(bad.length ? 'error' : 'ok', bad.length
+            ? `❌ Reconciliation: ${bad.length} account(s) disagree with the ledger: ` +
+              bad.map(d => `${esc(d.vpa)} has ${money(d.balance)}, ledger says ${money(d.expected)}`).join('; ')
+            : `🧮 Reconciliation OK: all ${r.accounts} balances match opening balance + settled payments ` +
+              `(total money in the system ${money(r.totalBalance)}).`);
+        log(`🧮 Reconciliation: ${r.mismatches} mismatch(es)`);
     });
 }
 
