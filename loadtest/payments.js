@@ -46,6 +46,8 @@ const outcomes = {
 };
 
 export const options = {
+  // teardown waits for the queue to drain; give k6 room for that (its default is 60s)
+  teardownTimeout: `${DRAIN_TIMEOUT_S + 30}s`,
   scenarios: {
     payments: {
       executor: 'constant-arrival-rate', rate: RATE, timeUnit: '1s', duration: DURATION,

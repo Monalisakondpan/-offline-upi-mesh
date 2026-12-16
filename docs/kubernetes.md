@@ -81,11 +81,44 @@ kubectl -n upimesh run k6 --rm -i --restart=Never --image=grafana/k6:1.4.2 \
 The rate limits in `k8s/config.yaml` (60 uploads/min per user) will reject
 most of that load, which is correct behaviour but not a scaling test. To test
 scaling, raise them first:
-`kubectl -n upimesh set env deploy/payment-service UPI_RATELIMIT_INGESTPERMINUTE=100000 UPI_RATELIMIT_APIPERMINUTE=100000 UPI_RATELIMIT_LOGINPERMINUTE=100`.
+`kubectl -n upimesh set env deploy/payment-service deploy/settlement-worker UPI_RATELIMIT_INGESTPERMINUTE=100000 UPI_RATELIMIT_APIPERMINUTE=100000 UPI_RATELIMIT_LOGINPERMINUTE=100`
+and `kubectl -n upimesh set env deploy/gateway GATEWAY_RPS=2000`.
+Afterwards, restore the real limits with `kubectl apply -k k8s`. Don't remove
+the variables with `set env NAME-`: the gateway needs `GATEWAY_RPS` and
+won't start without it.
 
 What to expect: settlement-worker CPU rises past 60 % of its request, and the HPA
 adds workers (up to 4). When the load stops, they are removed one by one after
 the 2-minute stabilisation window.
+
+### Measured result (Docker Desktop kubeadm, 16 GB laptop, 2026-12-16)
+
+100 payments/s offered for 3 minutes, from a k6 pod inside the cluster:
+
+| Time | payment-service (API) | settlement-worker |
+|---|---|---|
+| Before | 2 pods, CPU 4 % | 1 pod, idle |
+| +45 s | 2 pods, **CPU 397 %** of request | 1 pod, **CPU 200 %** |
+| +1m50s | **scaled to 4** | **scaled to 3** |
+| +2m50s | 4 | **scaled to 4** (max) |
+| Load stops | CPU drops to 5 % | still busy draining the queue |
+| +3m50s after the load | **back to 2** | back to 1 once idle |
+
+- 18,444 payments offered; **17,621 accepted** (the rest were k6's own
+  duplicate-upload checks, and 379 iterations it could not start in time on
+  a laptop CPU).
+- **0 HTTP errors** out of 21,204 requests. Upload p95 was 960 ms while
+  pods were being added, with a median of 31 ms.
+- The API answers `ACCEPTED` straight away. The workers were behind by about
+  5,400 payments at the end and cleared that backlog in 1 min 50 s
+  (~50 settlements/s with 4 workers).
+- Final ledger: **17,622 SETTLED, 0 FAILED, 0 REJECTED**, nothing stuck,
+  dead-letter queue empty. Reconciliation found **0 mismatches**, and the
+  total money in the system was still ₹9,000.
+
+The queue is what makes this safe. While the workers were scaling, payments
+waited in RabbitMQ instead of failing, and the phone had its receipt already.
+
 
 ## Useful commands
 
