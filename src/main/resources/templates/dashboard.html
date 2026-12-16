@@ -86,6 +86,17 @@
         #login-view button[type=submit] { width: 100%; margin: 10px 0 0; padding: 10px; }
         #login-error { color: #ffa198; min-height: 20px; margin-top: 8px; font-size: 14px; }
         .quick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+        /* show / hide password */
+        .secret { position: relative; display: inline-block; }
+        .secret.full { display: block; }
+        .secret input { padding-right: 38px !important; }
+        .eye {
+            position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+            background: transparent; border: none; margin: 0; padding: 4px 6px;
+            font-size: 16px; line-height: 1; cursor: pointer; color: #8b949e; border-radius: 4px;
+        }
+        .eye:hover { background: #30363d; }
+        .eye:focus-visible { outline: 2px solid #58a6ff; }
     </style>
 </head>
 <body>
@@ -97,7 +108,11 @@
         <p class="small">Send money with no internet. Log in to continue.</p>
         <form id="login-form">
             <input id="username" placeholder="Username" autocomplete="username" required maxlength="50">
-            <input id="password" type="password" placeholder="Password" autocomplete="current-password" required maxlength="100">
+            <div class="secret full">
+                <input id="password" type="password" placeholder="Password" autocomplete="current-password" required maxlength="100">
+                <button type="button" class="eye" data-target="password"
+                        aria-label="Show password" aria-pressed="false" title="Show password">👁</button>
+            </div>
             <button type="submit" id="btn-login">Log in</button>
         </form>
         <div id="login-error"></div>
@@ -136,7 +151,11 @@
                 From <b id="from-vpa"></b> →
                 <select id="receiverVpa"></select>
                 ₹<input type="number" id="amount" value="500" min="0.01" step="0.01" style="width: 110px">
-                UPI PIN <input type="password" id="pin" value="1234" style="width: 80px" maxlength="6" inputmode="numeric">
+                UPI PIN <span class="secret">
+                    <input type="password" id="pin" value="1234" style="width: 100px" maxlength="6" inputmode="numeric">
+                    <button type="button" class="eye" data-target="pin"
+                            aria-label="Show PIN" aria-pressed="false" title="Show PIN">👁</button>
+                </span>
                 <button id="btn-send" onclick="sendPacket()">📤 Inject into Mesh</button>
             </div>
             <div id="compose-admin" class="small hidden">
@@ -274,6 +293,7 @@ document.getElementById('login-form').addEventListener('submit', async (ev) => {
         });
         sessionStorage.setItem('upi-session', JSON.stringify(session));
         document.getElementById('password').value = '';
+        hideSecrets();
         await startApp();
     } catch (e) {
         err.textContent = e.status === 429 ? '⏳ ' + e.message : '❌ ' + e.message;
@@ -288,6 +308,7 @@ async function logout() {
 }
 
 function endSession(message) {
+    hideSecrets();
     session = null;
     sessionStorage.removeItem('upi-session');
     clearInterval(refreshTimer);
@@ -516,6 +537,33 @@ document.getElementById('accounts-table').addEventListener('click', ev => {
     const btn = ev.target.closest('.unlock-btn');
     if (btn) unlockPin(btn.dataset.vpa);
 });
+
+// Eye buttons: toggle a password / PIN field between hidden and visible.
+document.querySelectorAll('.eye').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const input = document.getElementById(btn.dataset.target);
+        const showing = input.type === 'text';
+        input.type = showing ? 'password' : 'text';
+        const what = btn.dataset.target === 'pin' ? 'PIN' : 'password';
+        btn.textContent = showing ? '👁' : '🙈';
+        btn.setAttribute('aria-pressed', String(!showing));
+        btn.setAttribute('aria-label', (showing ? 'Show ' : 'Hide ') + what);
+        btn.title = (showing ? 'Show ' : 'Hide ') + what;
+        input.focus();
+    });
+});
+
+// Never leave a password visible after logging in or out.
+function hideSecrets() {
+    document.querySelectorAll('.eye').forEach(btn => {
+        document.getElementById(btn.dataset.target).type = 'password';
+        const what = btn.dataset.target === 'pin' ? 'PIN' : 'password';
+        btn.textContent = '👁';
+        btn.setAttribute('aria-pressed', 'false');
+        btn.setAttribute('aria-label', 'Show ' + what);
+        btn.title = 'Show ' + what;
+    });
+}
 
 // ------------------------------------------------------------------ start
 if (session) {
