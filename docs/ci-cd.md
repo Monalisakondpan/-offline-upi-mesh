@@ -20,7 +20,7 @@ push / PR
 | Stage | What it proves |
 |---|---|
 | **test** | The code is correct: unit tests, integration tests on the real database engines, and the coverage gate. |
-| **image** | It packages: the same `Dockerfile` that runs locally. On `main` the image is published as `ghcr.io/<owner>/upi-offline-mesh:latest` and `:<git-sha>`. |
+| **image** | It packages: the same `Dockerfile` that runs locally. On `main` the image is published as `ghcr.io/<owner>/offline-upi-mesh:latest` and `:<git-sha>`. |
 | **smoke** | The *assembled system* works: containers start healthy, auth works, and payments settle under load. |
 
 Docker layer caching (`type=gha`) and the Maven cache keep repeat runs fast.

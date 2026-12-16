@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/upi-offline-mesh
+  IMAGE: ghcr.io/${{ github.repository_owner }}/offline-upi-mesh
 
 jobs:
   test:
