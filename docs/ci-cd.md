@@ -9,12 +9,13 @@ push / PR
    ▼
  test ─────────────────────┬──────────────────────────────┐
  mvnw verify:              │                              │
-  • 55 tests               ▼                              ▼
-  • real Postgres + Redis  image                          smoke
-    (Testcontainers)       • multi-stage Docker build     • docker compose up (app, pg, redis), wait healthy
+  • 65 tests               ▼                              ▼
+  • real PG/Redis/Rabbit   image                          smoke
+    (Testcontainers)       • multi-stage Docker build     • docker compose up (app, pg, redis, rabbitmq)
   • JaCoCo ≥ 70% lines     • push to ghcr.io (main only)  • health, login, 401 without token
   • reports uploaded       • Trivy CVE scan → Security    • k6: 20 encrypted payments/s for 30 s,
-                                                            fails on any error or slow p95
+                                                            fails on any error, slow p95, or a payment
+                                                            not settled once the queue drains
 ```
 
 | Stage | What it proves |

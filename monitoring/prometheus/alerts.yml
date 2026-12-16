@@ -54,3 +54,44 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "The API is returning HTTP 5xx errors"
+
+  - name: upi-mesh-queue-and-jobs
+    rules:
+      - alert: DeadLetteredPayments
+        # A payment failed 3 times in a worker. The rescue job re-sends it after
+        # 2 min, but someone should look at why (logs: "Retry Policy Exhausted").
+        expr: max(rabbitmq_detailed_queue_messages{queue="upi.settlement.dlq"}) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Payments are in the dead-letter queue"
+
+      - alert: SettlementBacklog
+        # Workers are not keeping up: payments wait more than a minute to settle.
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(upi_settlement_lag_seconds_bucket[5m]))) > 60
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "95% of payments take over 60 s from upload to settlement: add workers or instances"
+
+      - alert: OutboxNotDraining
+        # Accepted payments not handed to RabbitMQ: the broker is down or rejecting.
+        expr: max(upi_outbox_unpublished) > 50 or max(upi_outbox_given_up) > 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Accepted payments are stuck in the outbox"
+
+      - alert: ReconciliationMismatch
+        expr: max(upi_reconciliation_mismatches) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Account balances disagree with the ledger: money moved outside a settled transaction"
+
+      - alert: ReconciliationNotRunning
+        expr: time() - max(upi_reconciliation_last_run_seconds) > 900
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Ledger reconciliation has not run for 15 minutes"

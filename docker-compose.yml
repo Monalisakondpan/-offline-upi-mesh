@@ -1,17 +1,18 @@
 # Local stack.
 #
 #   docker compose up -d
-#       PostgreSQL + Redis only: run the app yourself with `mvnw spring-boot:run`.
+#       PostgreSQL + Redis + RabbitMQ only: run the app yourself with `mvnw spring-boot:run`.
 #
 #   docker compose --profile app --profile monitoring up -d --build
-#       Everything in containers: app, PostgreSQL, Redis, Prometheus, Grafana.
+#       Everything in containers: app, PostgreSQL, Redis, RabbitMQ, Prometheus, Grafana.
 #
 #   docker compose --profile app --profile monitoring down      stop (data kept)
 #   docker compose --profile app --profile monitoring down -v   stop and wipe all data
 #
 # Host ports (all bound to 127.0.0.1, so nothing is reachable from the network):
-#   8080 app · 5434 PostgreSQL · 6380 Redis · 9091 Prometheus · 3001 Grafana
-# They avoid the defaults (5432/5433/6379/9090/3000) used by other local stacks.
+#   8080 app · 5434 PostgreSQL · 6380 Redis · 5673 RabbitMQ · 15673 RabbitMQ UI
+#   9091 Prometheus · 3001 Grafana
+# They avoid the defaults (5432/5433/6379/5672/15672/9090/3000) used by other local stacks.
 
 services:
   postgres:
@@ -49,6 +50,30 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Message broker: accepted payments wait here for a settlement worker.
+  # Management UI: http://localhost:15673 (upimesh / upimesh)
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    container_name: upimesh-rabbitmq
+    hostname: upimesh-rabbitmq      # RabbitMQ keeps its data per node name
+    environment:
+      RABBITMQ_DEFAULT_USER: upimesh
+      RABBITMQ_DEFAULT_PASS: upimesh
+    ports:
+      - "127.0.0.1:5673:5672"
+      - "127.0.0.1:15673:15672"
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+    deploy:
+      resources:
+        limits: { memory: 512m }
+    restart: unless-stopped
+
   # ---------------------------------------------------------------- the app
   app:
     profiles: ["app"]
@@ -58,12 +83,15 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis:    { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/upimesh
       DB_USER: upimesh
       DB_PASSWORD: upimesh
       REDIS_HOST: redis
       REDIS_PORT: "6379"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
       # Override in a git-ignored .env file: JWT_SECRET=<at least 32 random characters>
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
       # Requests per minute. The load test raises these (docs/load-testing.md).
@@ -120,6 +148,7 @@ services:
 
 volumes:
   pgdata:
+  rabbitdata:
   redisdata:
   appkeys:
   promdata:

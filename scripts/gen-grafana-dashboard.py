@@ -86,14 +86,34 @@ ts("PIN lockouts & settlement retries",
 stat("Firing alerts", 'count(ALERTS{alertstate="firing"}) or vector(0)', 16, 30, w=8, thresholds=RED,
      desc="Rules in monitoring/prometheus/alerts.yml. Details at http://localhost:9091/alerts")
 
-row("JVM & resources", 38)
+row("Queue & background jobs", 38)
+ts("RabbitMQ queues: waiting messages",
+   [('max by (queue) (rabbitmq_detailed_queue_messages{queue=~"upi.settlement.*"})', "{{queue}}")], 0, 39, w=8,
+   desc="upi.settlement.q: accepted payments waiting for a worker. upi.settlement.dlq: failed 3 times.")
+ts("Upload → settled (queue lag)",
+   [(f"histogram_quantile({q}, sum by (le) (rate(upi_settlement_lag_seconds_bucket[5m])))", f"p{int(q*100)}")
+    for q in (0.5, 0.95)], 8, 39, w=8, unit="s",
+   desc="Time from a bridge delivering a packet to the payment reaching its final state.")
+ts("Worker throughput vs accepted",
+   [('sum(rate(upi_ingest_total{outcome="ACCEPTED"}[1m]))', "accepted/s (bridges)"),
+    ('sum(rate(upi_ingest_total{outcome=~"SETTLED|REJECTED"}[1m]))', "settled+rejected/s (workers)")],
+   16, 39, w=8, unit="reqps")
+ts("Outbox", [("max(upi_outbox_unpublished)", "not yet confirmed by RabbitMQ"),
+              ("max(upi_outbox_given_up)", "given up after 5 sends")], 0, 47, w=8)
+stat("Reconciliation mismatches", "max(upi_reconciliation_mismatches)", 8, 47, w=8, thresholds=RED,
+     desc="Accounts whose balance disagrees with opening balance + settled payments (last run).")
+stat("Last reconciliation", "time() - max(upi_reconciliation_last_run_seconds)", 16, 47, w=8, unit="s",
+     thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 600}, {"color": "red", "value": 900}],
+     desc="Seconds since the reconciliation job last ran (every 5 min, on one instance via ShedLock).")
+
+row("JVM & resources", 51)
 ts("JVM heap used", [(f'sum(jvm_memory_used_bytes{{{APP}, area="heap"}})', "used"),
-                     (f'sum(jvm_memory_max_bytes{{{APP}, area="heap"}})', "max")], 0, 39, w=8, unit="bytes")
+                     (f'sum(jvm_memory_max_bytes{{{APP}, area="heap"}})', "max")], 0, 52, w=8, unit="bytes")
 ts("DB connection pool (Hikari)", [(f"sum(hikaricp_connections_active{{{APP}}})", "active"),
                                     (f"sum(hikaricp_connections_idle{{{APP}}})", "idle"),
-                                    (f"sum(hikaricp_connections_pending{{{APP}}})", "waiting")], 8, 39, w=8)
+                                    (f"sum(hikaricp_connections_pending{{{APP}}})", "waiting")], 8, 52, w=8)
 ts("CPU usage", [(f"max(process_cpu_usage{{{APP}}})", "process"),
-                 (f"max(system_cpu_usage{{{APP}}})", "system")], 16, 39, w=8, unit="percentunit")
+                 (f"max(system_cpu_usage{{{APP}}})", "system")], 16, 52, w=8, unit="percentunit")
 
 dash = {
     "uid": "upi-mesh", "title": "UPI Offline Mesh", "tags": ["upi", "spring-boot"],

@@ -124,7 +124,7 @@ jobs:
       LOGIN_PER_MINUTE: "100"
     steps:
       - uses: actions/checkout@v7
-      - name: Start postgres, redis and the app
+      - name: Start postgres, redis, rabbitmq and the app
         run: docker compose --profile app up -d --build --wait --wait-timeout 300
       - name: Health and login
         run: |

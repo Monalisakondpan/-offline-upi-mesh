@@ -16,3 +16,12 @@ scrape_configs:
       # The app running on the host with `mvnw spring-boot:run`
       - targets: ["host.docker.internal:9081"]
         labels: { instance: host }
+
+  # RabbitMQ's built-in Prometheus plugin. The "detailed" endpoint gives
+  # per-queue numbers (settlement queue vs dead-letter queue).
+  - job_name: rabbitmq
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics, queue_consumer_count]
+    static_configs:
+      - targets: ["rabbitmq:15692"]

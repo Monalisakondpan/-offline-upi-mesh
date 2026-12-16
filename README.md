@@ -33,9 +33,12 @@ The system shows three things working end to end:
 
 Around that core sits a production-style backend: JWT login with USER/ADMIN roles, UPI PIN
 verification with lockout, Redis-backed rate limiting, idempotency and caching, PostgreSQL
-with Flyway migrations, and a payment state machine. It ships as a Docker image through a
-GitHub Actions pipeline, is monitored with Prometheus and Grafana, and is load-tested with k6
-at 100 encrypted payments/s. See [docs/security.md](docs/security.md),
+with Flyway migrations, and a payment state machine. Uploads are accepted in milliseconds and
+settled in the background from a RabbitMQ queue (transactional outbox, dead-letter queue,
+ShedLock-guarded jobs, ledger reconciliation), with results pushed live over WebSocket. It ships
+as a Docker image through a GitHub Actions pipeline, is monitored with Prometheus and Grafana,
+and is load-tested with k6 at 200 encrypted payments/s. See [docs/security.md](docs/security.md),
+[docs/queues-and-jobs.md](docs/queues-and-jobs.md),
 [docs/indexing.md](docs/indexing.md), [docs/monitoring.md](docs/monitoring.md),
 [docs/ci-cd.md](docs/ci-cd.md) and [docs/load-testing.md](docs/load-testing.md).
 
@@ -57,11 +60,12 @@ You'll see all of it in the dashboard.
 docker compose --profile app --profile monitoring up -d --build
 ```
 
-Builds the app image and starts the app, PostgreSQL, Redis, Prometheus and Grafana.
+Builds the app image and starts the app, PostgreSQL, Redis, RabbitMQ, Prometheus and Grafana.
 
 | Service | URL |
 |---|---|
 | Dashboard | http://localhost:8080 |
+| RabbitMQ management | http://localhost:15673 (`upimesh`/`upimesh`) |
 | Grafana (live metrics) | http://localhost:3001 (view without login; `admin`/`admin` to edit) |
 | Prometheus (metrics, alerts) | http://localhost:9091 |
 
@@ -76,7 +80,7 @@ Stop with `docker compose --profile app --profile monitoring down`. See [docs/mo
 docker compose up -d
 ```
 
-This starts PostgreSQL 17 on **localhost:5434** and Redis 7 on **localhost:6380**. Data is kept in Docker volumes, so
+This starts PostgreSQL 17 on **localhost:5434**, Redis 7 on **localhost:6380** and RabbitMQ 4 on **localhost:5673**. Data is kept in Docker volumes, so
 balances and transactions survive restarts. On first start of the app, Flyway creates
 the tables and seeds four demo accounts.
 
@@ -341,6 +345,7 @@ offline-upi-mesh/
 ├── docs/monitoring.md                       Metrics, dashboard, alerts, health checks, JSON logs
 ├── docs/ci-cd.md                            Pipeline stages, image design, supply chain
 ├── docs/load-testing.md                     Results, and the two bugs the load test found
+├── docs/queues-and-jobs.md                  RabbitMQ, outbox, dead letters, ShedLock jobs, WebSocket
 ├── scripts/index-benchmark.sql              500k-row EXPLAIN ANALYZE benchmark (rolled back)
 ├── scripts/gen-grafana-dashboard.py         Generates the Grafana dashboard JSON
 └── src/main/
@@ -396,6 +401,15 @@ offline-upi-mesh/
         │   ├── ApiExceptionHandler.java     Consistent JSON errors
         │   └── DashboardController.java     Serves the dashboard HTML at /
         │
+        ├── queue/                           ── RabbitMQ
+        │   ├── QueueConfig.java             Exchanges, quorum queue, dead-letter queue, events fanout
+        │   ├── SettlementPublisher.java     Publish with publisher confirms, mark outbox row
+        │   └── SettlementWorker.java        @RabbitListener: settle accepted payments
+        ├── jobs/                            ── Background jobs (ShedLock: one instance at a time)
+        │   ├── OutboxRelayJob.java          Relay unpublished, rescue stuck, clean finished
+        │   └── ReconciliationService.java   balance == opening + received − sent, every 5 min
+        ├── events/                          ── PaymentEvent → RabbitMQ fanout → WebSocket
+        ├── websocket/                       ── STOMP endpoint /ws + JWT check on CONNECT/SUBSCRIBE
         ├── observability/
         │   └── PaymentMetrics.java          Business metrics for Prometheus (outcomes, ₹, latency, 429s)
         │
@@ -408,6 +422,9 @@ src/test/java/com/demo/upimesh/
 ├── PinAndCacheTest.java                     PIN lockout + admin unlock; cache evicted after settlement
 ├── RedisIntegrationTest.java                Real Redis via Testcontainers
 ├── PostgresIntegrationTest.java             Real PostgreSQL 17: migrations, indexes, hot-account concurrency
+├── RabbitIntegrationTest.java               Real RabbitMQ 4: async settle, DLQ, outbox relay
+├── WebSocketTest.java                       Who gets which live event; auth on CONNECT/SUBSCRIBE
+├── jobs/ReconciliationTest.java             Ledger vs balances
 ├── MetricsTest.java                         Counters move; /actuator/prometheus exports them
 ├── security/SecurityTest.java               Login, tokens, logout, every role rule
 ├── security/RateLimitTest.java              4th login attempt in a minute gets 429
@@ -438,7 +455,10 @@ All `/api/**` calls except login and the server key need `Authorization: Bearer 
 | POST | `/api/mesh/gossip` | logged in | Run one round of gossip across the mesh |
 | POST | `/api/mesh/flush` | logged in | Bridges with internet upload to backend (parallel) |
 | POST | `/api/mesh/reset` | ADMIN | Clear mesh + idempotency cache |
-| POST | `/api/bridge/ingest` | logged in (60/min) | **The production endpoint.** Real bridges POST here |
+| POST | `/api/bridge/ingest` | logged in (60/min) | **The production endpoint.** Real bridges POST here (202 when queued) |
+| GET | `/api/admin/pipeline` | ADMIN | Queue depth, workers, dead letters, outbox backlog |
+| POST | `/api/admin/reconcile` | ADMIN | Run the ledger reconciliation now |
+| WS | `/ws` (STOMP) | JWT in `CONNECT` | Live events: `/user/queue/payments` (own), `/topic/ledger` (ADMIN) |
 
 Errors are JSON: `{"error": "forbidden", "message": "..."}`. Status codes: 400 invalid input,
 401 not logged in / token expired or revoked, 403 role not allowed, 404 not found or not yours,
@@ -460,10 +480,10 @@ X-Hop-Count: 3
 }
 ```
 
-Response:
+Response (queue mode: **202 Accepted**; sync mode: 200 with the final outcome):
 ```json
 {
-  "outcome": "SETTLED",
+  "outcome": "ACCEPTED",
   "packetHash": "a3f8c9...",
   "reason": null,
   "transactionId": 42
@@ -472,7 +492,8 @@ Response:
 
 | `outcome` | Meaning | Bridge should retry? |
 |---|---|---|
-| `SETTLED` | Money moved | No |
+| `ACCEPTED` | Recorded and queued; the result is pushed to sender and receiver | No |
+| `SETTLED` | Money moved (sync mode) | No |
 | `REJECTED` | Valid packet, refused by a business rule; `reason` says which | No |
 | `DUPLICATE_DROPPED` | Already processed | No |
 | `INVALID` | Tampered, malformed or stale; `reason` says which | No |
@@ -489,7 +510,7 @@ Run all tests:
 mvnw.cmd test
 ```
 
-55 tests, plus a k6 load test ([docs/load-testing.md](docs/load-testing.md)). `PostgresIntegrationTest` and `RedisIntegrationTest` run against real PostgreSQL 17 and Redis 7 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
+65 tests, plus a k6 load test ([docs/load-testing.md](docs/load-testing.md)). `PostgresIntegrationTest`, `RedisIntegrationTest` and `RabbitIntegrationTest` run against real PostgreSQL 17, Redis 7 and RabbitMQ 4 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
 
 - **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, simultaneous delivery. Asserts exactly one `SETTLED`, two `DUPLICATE_DROPPED`, and that the sender's balance changed by exactly the amount once.
 - **`tamperedCiphertextIsRejected`** / **`tamperedPacketIsStoredAsFailed`** — flip a byte in the ciphertext; the result is `INVALID` and a `RECEIVED → FAILED` row with nothing from the packet stored.
@@ -502,6 +523,9 @@ mvnw.cmd test
 - **`concurrentPaymentsFromSameSenderAllSettle`** — concurrent payments from one sender all settle; no payment is lost.
 - **`hotAccountsUnderConcurrencyAllSettleWithoutDeadlock`** — 40 simultaneous payments among 4 accounts in both directions on real PostgreSQL: all settle, no deadlock, total money unchanged. Written after the load test exposed lost payments under optimistic locking.
 - **`MetricsTest`** — payment outcomes move the Prometheus counters, and `/actuator/prometheus` exports them.
+- **`RabbitIntegrationTest`** — accepted then settled by a worker; tampered packet fails in the background; 30-payment burst; poison message → dead-letter queue; the outbox relay publishes what the immediate publish missed.
+- **`WebSocketTest`** — sender, receiver and admin get the live event, an unrelated user does not; no token → refused; a user cannot subscribe to the admin feed.
+- **`ReconciliationTest`** — balances agree with the ledger; money added outside the ledger is detected.
 - **`SecurityTest`** — forged tokens, logout revocation, paying from someone else's account (403), probing others' transactions (404), admin-only endpoints.
 - **`wrongPinsLockTheAccountUntilAdminUnlocks`**, **`settlementEvictsCachedBalances`**, **`fourthLoginAttemptInAMinuteIsRateLimited`**.
 - **`RedisIntegrationTest`** — `SET NX EX` claims, 3 bridges at once through Redis, token bucket script, revoked-token TTL, cached JSON without the PIN hash.

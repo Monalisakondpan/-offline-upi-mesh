@@ -8,12 +8,17 @@
 //      bridge to exercise the duplicate check under load
 // A second scenario reads balances and history like the dashboard does.
 //
-// Run (see docs/load-testing.md):
-//   docker run --rm --network upi_without_internet-main_default -v "$PWD/loadtest:/scripts" \
-//     grafana/k6:1.4.2 run -e BASE_URL=http://app:8080 /scripts/payments.js
+// Queue mode (default): uploads return 202 ACCEPTED and workers settle them from
+// RabbitMQ. teardown() then waits for the queue to drain and takes the final
+// outcomes from the app's own Prometheus metrics (MGMT_URL), so the run only
+// passes if every accepted payment really settled.
+//
+// Run (see docs/load-testing.md), inside the app container's network:
+//   docker run --rm --network container:upimesh-app -v "$PWD/loadtest:/scripts:ro" \
+//     grafana/k6:1.4.2 run -e BASE_URL=http://localhost:8080 /scripts/payments.js
 import http from 'k6/http';
 import { check, sleep } from 'k6';
-import { Counter } from 'k6/metrics';
+import { Counter, Trend } from 'k6/metrics';
 import encoding from 'k6/encoding';
 
 const BASE = __ENV.BASE_URL || 'http://localhost:8080';
@@ -21,8 +26,14 @@ const RATE = Number(__ENV.RATE || 20);          // payments per second
 const DURATION = __ENV.DURATION || '1m';
 const PIN_1234_SHA256 = '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
 const USERS = ['alice', 'bob', 'carol', 'dave'];
+const MGMT = __ENV.MGMT_URL || 'http://localhost:9081';   // app management port (metrics)
+const DRAIN_TIMEOUT_S = Number(__ENV.DRAIN_TIMEOUT || 120);
+
+const drainSeconds = new Trend('queue_drain_seconds');
+const unfinished = new Counter('payments_unfinished_after_drain');
 
 const outcomes = {
+  ACCEPTED: new Counter('payments_accepted'),
   SETTLED: new Counter('payments_settled'),
   REJECTED: new Counter('payments_rejected'),
   DUPLICATE_DROPPED: new Counter('payments_duplicate_dropped'),
@@ -48,6 +59,7 @@ export const options = {
     payments_error: ['count==0'],
     payments_invalid: ['count==0'],
     payments_settled: ['count>0'],   // a run that sends nothing must not pass
+    payments_unfinished_after_drain: ['count==0'],
   },
 };
 
@@ -60,7 +72,39 @@ export function setup() {
     tokens[u] = res.json('accessToken');
   }
   const key = http.get(`${BASE}/api/server-key`).json('publicKey');
-  return { tokens, key };
+  return { tokens, key, before: finalOutcomes() };
+}
+
+// Sum of upi_ingest_total by outcome, read from the app's Prometheus endpoint.
+function finalOutcomes() {
+  const res = http.get(`${MGMT}/actuator/prometheus`, { tags: { endpoint: 'metrics' } });
+  const sums = {};
+  if (res.status !== 200) return sums;
+  for (const line of res.body.split('\n')) {
+    const m = line.match(/^upi_ingest_total\{[^}]*outcome="([A-Z_]+)"[^}]*\} ([0-9.eE+]+)$/);
+    if (m) sums[m[1]] = (sums[m[1]] || 0) + Number(m[2]);
+  }
+  return sums;
+}
+
+export function teardown(data) {
+  const delta = (now, o) => (now[o] || 0) - (data.before[o] || 0);
+  const start = Date.now();
+  let now = finalOutcomes();
+  const accepted = delta(now, 'ACCEPTED');
+  if (accepted === 0) return;   // sync mode: outcomes were counted per request
+  const done = (n) => delta(n, 'SETTLED') + delta(n, 'REJECTED') + delta(n, 'INVALID');
+  while (done(now) < accepted && (Date.now() - start) / 1000 < DRAIN_TIMEOUT_S) {
+    sleep(0.5);
+    now = finalOutcomes();
+  }
+  drainSeconds.add((Date.now() - start) / 1000);
+  outcomes.SETTLED.add(delta(now, 'SETTLED'));
+  outcomes.REJECTED.add(delta(now, 'REJECTED'));
+  outcomes.INVALID.add(delta(now, 'INVALID'));
+  unfinished.add(Math.max(0, accepted - done(now)));
+  console.log(`queue mode: ${accepted} accepted, ${delta(now, 'SETTLED')} settled, ` +
+              `drained ${((Date.now() - start) / 1000).toFixed(1)} s after the last upload`);
 }
 
 let rsaKey; // imported once per VU
@@ -108,11 +152,11 @@ export async function pay(data) {
                  'X-Bridge-Node-Id': `k6-${bridgeUser}-${b}`, 'X-Hop-Count': '3' },
       tags: { endpoint: 'ingest' },
     });
-    const outcome = res.status === 200 ? res.json('outcome') : 'ERROR';
+    const outcome = res.status === 200 || res.status === 202 ? res.json('outcome') : 'ERROR';
     (outcomes[outcome] || outcomes.ERROR).add(1);
     check(res, {
-      'ingest 200': (r) => r.status === 200,
-      'first upload settles': () => b > 0 || outcome === 'SETTLED',
+      'ingest 200/202': (r) => r.status === 200 || r.status === 202,
+      'first upload accepted / settles': () => b > 0 || outcome === 'ACCEPTED' || outcome === 'SETTLED',
       'second upload is a duplicate': () => b === 0 || outcome === 'DUPLICATE_DROPPED',
     });
   }

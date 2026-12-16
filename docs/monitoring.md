@@ -43,6 +43,10 @@ Whichever is not running shows as DOWN on /targets, which is expected.
 | `upi_auth_logins_total{result}` | successful / failed logins |
 | `upi_ratelimit_rejected_total{group}` | HTTP 429s, by limit group |
 | `upi_mesh_packets_held` | packets sitting on simulated phones |
+| `upi_settlement_lag_seconds_bucket` | upload → final state, including time in the queue |
+| `upi_outbox_unpublished`, `upi_outbox_given_up` | accepted payments RabbitMQ has not confirmed / given up after 5 sends |
+| `upi_reconciliation_mismatches`, `upi_reconciliation_last_run_seconds` | ledger check result and when it last ran |
+| `rabbitmq_detailed_queue_messages{queue}` | from RabbitMQ: settlement queue and dead-letter queue depth |
 
 Tags only take values from small fixed sets (outcome codes, never user IDs or
 packet hashes). Each tag value creates a time series, so unbounded tags would
@@ -60,6 +64,8 @@ endpoint, JVM memory and GC, the Hikari DB pool, CPU, and more.
   latency p50/p95/p99; packets waiting in the mesh.
 - **API & security**: requests/s by status; p95 per endpoint; logins; 429s by
   group; PIN lockouts and lock retries; firing alerts.
+- **Queue & background jobs**: queue and dead-letter depth, upload → settled lag,
+  accepted vs settled rate, outbox backlog, reconciliation result and age.
 - **JVM & resources**: heap, DB connection pool, CPU.
 
 ## Alerts (`monitoring/prometheus/alerts.yml`)
@@ -73,6 +79,11 @@ endpoint, JVM memory and GC, the Hikari DB pool, CPU, and more.
 | LoginBruteForce | > 10 login 429s in 5 min | password guessing |
 | PinLockoutSpike | > 3 PIN lockouts in 15 min | PIN guessing, or someone locking out victims |
 | HttpServerErrors | any 5xx for 2 min | bug or outage |
+| DeadLetteredPayments | dead-letter queue not empty | a payment failed 3 times in a worker |
+| SettlementBacklog | p95 upload → settled > 60 s | workers can't keep up: scale out |
+| OutboxNotDraining | outbox backlog > 50, or a payment given up | RabbitMQ down or rejecting |
+| ReconciliationMismatch | any account disagrees with the ledger | money moved outside a settled payment |
+| ReconciliationNotRunning | no run for 15 min | the job (or its lock) is stuck |
 
 Firing alerts are listed at http://localhost:9091/alerts. A production setup would
 add Alertmanager to route them to Slack or PagerDuty. Validate the rules with:
@@ -86,7 +97,7 @@ docker run --rm --entrypoint promtool -v "$PWD/monitoring/prometheus:/etc/promet
 
 - `/actuator/health/liveness`: is the process alive? Docker's `HEALTHCHECK` uses it,
   and so will Kubernetes' liveness probe (phase 4).
-- `/actuator/health/readiness`: can it serve traffic? Includes **database and Redis**,
+- `/actuator/health/readiness`: can it serve traffic? Includes **database, Redis and RabbitMQ**,
   so a load balancer stops sending requests to an instance that has lost its DB.
 
 ## Structured logs
