@@ -40,7 +40,14 @@ ShedLock-guarded jobs, ledger reconciliation), with results pushed live over Web
 mesh-simulator, notification-service), on Docker Compose or **Kubernetes** with autoscaling.
 It ships through a GitHub Actions pipeline that also deploys it to a throwaway Kubernetes
 cluster, is monitored with Prometheus and Grafana, and is load-tested with k6.
-**Start with [docs/system-design.md](docs/system-design.md)**, then
+
+An **AI layer runs entirely on free local models** (Ollama): an **ai-assistant** service with
+**RAG** over the project's docs (pgvector + full-text, hybrid search), a **tool-using agent**
+that answers questions about your own payments with your own permissions, an **MCP server** so
+Claude Code or Claude Desktop can use the bank, and a **QLoRA fine-tuned** 0.5B model that
+explains payments ([docs/ai.md](docs/ai.md)).
+
+**Start with [docs/system-design.md](docs/system-design.md)**, then [docs/ai.md](docs/ai.md),
 [docs/kubernetes.md](docs/kubernetes.md), [docs/security.md](docs/security.md),
 [docs/queues-and-jobs.md](docs/queues-and-jobs.md),
 [docs/indexing.md](docs/indexing.md), [docs/monitoring.md](docs/monitoring.md),
@@ -222,6 +229,7 @@ This test creates one packet, fires 3 threads at `BridgeIngestionService.ingest(
 browser ─► gateway (NGINX) ─┬─ /api/mesh, /api/demo ─► mesh-simulator ×1 ─┐ uploads go back
                             │                                              │ through the gateway
                             ├─ /ws ──────────────────► notification-service ×2 ◄── RabbitMQ upi.events
+                            ├─ /api/ai ──────────────► ai-assistant ×1 ──► Ollama (host) · pgvector · bank API (user's token)
                             └─ everything else ──────► payment-service ×2..4 ──► RabbitMQ queue ──► settlement-worker ×1..4
                                                          PostgreSQL · Redis
 ```
@@ -439,6 +447,11 @@ All `/api/**` calls except login and the server key need `Authorization: Bearer 
 | GET | `/api/admin/stats` | ADMIN | Payments per state, from the database (same answer from any replica) |
 | GET/POST | `/api/admin/idempotency`, `/api/admin/idempotency/clear` | ADMIN | Duplicate-check cache size / clear it |
 | POST | `/api/admin/reconcile` | ADMIN | Run the ledger reconciliation now |
+| POST | `/api/ai/chat` | logged in (10/min) | *ai-assistant:* `{message}` → agent answer, the tool calls it made, the docs it used |
+| GET | `/api/ai/explain/{id}` | owner or ADMIN | *ai-assistant:* the payment in plain words (fine-tuned model if installed) |
+| GET | `/api/ai/docs/search?q=` | logged in | *ai-assistant:* hybrid RAG search over the docs |
+| POST | `/api/ai/admin/reindex` | ADMIN | *ai-assistant:* re-sync the document index |
+| GET | `/api/ai/health` | anyone | *ai-assistant:* database, Ollama, installed models, index size |
 | WS | `/ws` (STOMP) | JWT in `CONNECT` | *notification-service:* `/user/queue/payments` (own), `/topic/ledger` (ADMIN) |
 
 The gateway routes each path to its service; the browser sees one origin. Every
@@ -494,7 +507,7 @@ Run all tests:
 mvnw.cmd test
 ```
 
-83 tests across the three services (payment-service 62, mesh-simulator 16, notification-service 5), plus a k6 load test ([docs/load-testing.md](docs/load-testing.md)) and a Kubernetes deploy in CI. `PostgresIntegrationTest`, `RedisIntegrationTest` and `RabbitIntegrationTest` run against real PostgreSQL 17, Redis 7 and RabbitMQ 4 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
+135 tests: 83 across the three Java services (payment-service 62, mesh-simulator 16, notification-service 5) and 52 in the Python ai-assistant (`cd services/ai-assistant && pytest`), plus a 7-scenario evaluation of the AI agent against the real model ([docs/ai.md](docs/ai.md)), a k6 load test ([docs/load-testing.md](docs/load-testing.md)) and a Kubernetes deploy in CI. `PostgresIntegrationTest`, `RedisIntegrationTest` and `RabbitIntegrationTest` run against real PostgreSQL 17, Redis 7 and RabbitMQ 4 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
 
 - **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, simultaneous delivery. Asserts exactly one `SETTLED`, two `DUPLICATE_DROPPED`, and that the sender's balance changed by exactly the amount once.
 - **`tamperedCiphertextIsRejected`** / **`tamperedPacketIsStoredAsFailed`** — flip a byte in the ciphertext; the result is `INVALID` and a `RECEIVED → FAILED` row with nothing from the packet stored.

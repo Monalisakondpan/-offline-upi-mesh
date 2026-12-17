@@ -8,7 +8,8 @@
 #
 #         browser ─► gateway (NGINX, :8080) ─┬─► payment-service ×2   (API: login, accounts, bridge uploads)
 #                                            ├─► mesh-simulator ×1    (/api/mesh, /api/demo: the phones)
-#                                            └─► notification-service ×2 (/ws: live updates)
+#                                            ├─► notification-service ×2 (/ws: live updates)
+#                                            └─► ai-assistant ×1       (/api/ai: RAG + agent; models in Ollama on the host)
 #         settlement-worker ×1 (same image as payment-service, consumes the RabbitMQ queue)
 #
 #       Scale a part:  docker compose --profile app up -d --scale payment-service=3 --scale settlement-worker=2
@@ -159,6 +160,34 @@ services:
         limits: { memory: 384m }
     restart: unless-stopped
 
+  # RAG + tool-using agent + payment explainer. The models run in Ollama on the host
+  # (install it, then: ollama pull llama3.2:3b && ollama pull nomic-embed-text).
+  # Without Ollama it still starts: keyword search works and AI answers return 503.
+  ai-assistant:
+    profiles: ["app"]
+    build: { context: ., dockerfile: services/ai-assistant/Dockerfile }
+    image: upimesh/ai-assistant:local
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    environment:
+      BANK_URL: http://gateway:8080        # reads the bank with the caller's own token
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5:3b}     # chosen by the agent evaluation (docs/ai.md)
+      EMBED_MODEL: nomic-embed-text
+      EXPLAIN_MODEL: upi-explainer         # the fine-tuned model, used once it is installed
+      DB_DSN: postgresql://upimesh:upimesh@postgres:5432/upimesh
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
+      AI_PER_MINUTE: ${AI_PER_MINUTE:-10}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        limits: { memory: 256m }
+    restart: unless-stopped
+
   # API gateway + load balancer. The only service with a host port.
   gateway:
     profiles: ["app"]
@@ -168,6 +197,7 @@ services:
       payment-service:      { condition: service_healthy }
       mesh-simulator:       { condition: service_healthy }
       notification-service: { condition: service_healthy }
+      ai-assistant:         { condition: service_healthy }
     environment:
       NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx   # the template is a whole nginx.conf
       DNS_RESOLVER: 127.0.0.11                # Docker's internal DNS

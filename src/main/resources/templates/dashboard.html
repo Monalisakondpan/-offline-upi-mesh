@@ -42,6 +42,16 @@
         button.ghost { background: #21262d; border: 1px solid #30363d; }
         button.ghost:hover { background: #30363d; }
         button.small-btn { padding: 4px 10px; font-size: 12px; }
+        #ai-question { width: 100%; box-sizing: border-box; min-height: 56px; resize: vertical;
+                       background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px;
+                       padding: 8px; font: inherit; }
+        .ai-chips button { margin: 6px 6px 0 0; }
+        .ai-answer { background: #0d1117; border: 1px solid #30363d; border-left: 3px solid #a371f7;
+                     border-radius: 6px; padding: 10px 12px; margin-top: 12px; white-space: pre-wrap; }
+        .ai-meta { margin-top: 6px; }
+        .ai-steps { margin: 6px 0 0 0; padding-left: 18px; }
+        .ai-steps code { color: #a371f7; }
+        .tag-ctx { color: #8b949e; font-size: 11px; border: 1px solid #30363d; border-radius: 4px; padding: 0 4px; }
         button:disabled { opacity: 0.6; cursor: wait; }
         input, select {
             background: #0d1117; color: #e6edf3; border: 1px solid #30363d;
@@ -234,10 +244,28 @@
             <table id="tx-table">
                 <thead><tr>
                     <th>ID</th><th>From</th><th>To</th><th>Amount</th>
-                    <th>Status</th><th>History</th><th>Bridge</th><th>Hops</th><th>Received</th>
+                    <th>Status</th><th>History</th><th>Bridge</th><th>Hops</th><th>Received</th><th>AI</th>
                 </tr></thead>
                 <tbody></tbody>
             </table>
+        </div>
+
+        <div class="card" style="margin-top: 16px" id="ai-card">
+            <h2>🤖 AI Assistant <span class="small">(runs on a local model: answers take 10-60 s)</span></h2>
+            <p class="small" style="margin-top: 0">
+                Ask about your payments or the bank's rules. The assistant looks things up with
+                <b>your own login</b>, so it sees only what you can see, and it cannot move money.
+            </p>
+            <textarea id="ai-question" maxlength="500"
+                      placeholder="e.g. Why was my last payment rejected?"></textarea>
+            <div class="ai-chips">
+                <button class="secondary" id="btn-ai-ask" onclick="askAi()">Ask</button>
+                <button class="ghost small-btn" onclick="askAi('Why was my most recent rejected payment rejected?')">Why was my last payment rejected?</button>
+                <button class="ghost small-btn" onclick="askAi('What is my balance and are any of my payments still in progress?')">My balance</button>
+                <button class="ghost small-btn" onclick="askAi('If several phones upload the same payment, will I be charged twice?')">Charged twice?</button>
+                <button class="ghost small-btn" onclick="askAi('How many wrong UPI PINs lock my PIN, and how do I unlock it?')">PIN lock rules</button>
+            </div>
+            <div id="ai-output"></div>
         </div>
 
         <div class="card" style="margin-top: 16px">
@@ -501,7 +529,7 @@ async function refresh() {
 
     const txs = await api('GET', '/api/transactions');
     document.querySelector('#tx-table tbody').innerHTML = txs.length === 0
-        ? '<tr><td colspan="9" class="small">No transactions yet.</td></tr>'
+        ? '<tr><td colspan="10" class="small">No transactions yet.</td></tr>'
         : txs.map(t => `
         <tr id="tx-${esc(t.id)}">
             <td>${esc(t.id)}</td><td>${esc(t.senderVpa)}</td><td>${esc(t.receiverVpa)}</td>
@@ -511,8 +539,80 @@ async function refresh() {
             <td class="history">${t.history.map(e => esc(e.to)).join(' → ')}</td>
             <td>${esc(t.bridgeNodeId)}</td><td>${esc(t.hopCount)}</td>
             <td class="small">${new Date(t.receivedAt).toLocaleTimeString()}</td>
+            <td><button class="ghost small-btn explain-btn" data-id="${esc(t.id)}"
+                        title="Explain this payment in plain words">🤖 Explain</button></td>
         </tr>`).join('');
 }
+
+// ---------------------------------------------------------------- AI assistant
+// Everything the model writes is escaped like any other server data.
+let aiBusy = false;
+
+function renderAi(title, body) {
+    document.getElementById('ai-output').innerHTML = `<div class="ai-answer"><b>${esc(title)}</b>\n${body}</div>`;
+}
+
+function aiError(e) {
+    const code = e.body && e.body.error;
+    const hint = code === 'model_unavailable' ? ' (See docs/ai.md to set up Ollama.)' : '';
+    renderAi('⚠️ The assistant could not answer', esc(e.message) + esc(hint));
+}
+
+async function askAi(preset) {
+    if (aiBusy) return;
+    const box = document.getElementById('ai-question');
+    const question = (preset || box.value).trim();
+    if (!question) { box.focus(); return; }
+    box.value = question;
+    aiBusy = true;
+    const btn = document.getElementById('btn-ai-ask');
+    btn.disabled = true; btn.textContent = '⏳ Thinking…';
+    renderAi('⏳ Thinking…', esc('The local model is reading your data and the docs.'));
+    try {
+        const r = await api('POST', '/api/ai/chat', { message: question });
+        const steps = r.steps.map(s => `<li>${s.prefetched ? '<span class="tag-ctx">context</span> ' : ''}`
+            + `<code>${esc(s.tool)}</code>(${esc(JSON.stringify(s.args))}) ${s.ok ? '✅' : '⛔'} `
+            + `<span class="small">${esc(s.ms)} ms</span></li>`).join('');
+        const sources = r.sources.length
+            ? '<div class="small ai-meta">📚 Sources: ' + r.sources.map(x => esc(x.source + ' › ' + x.section)).join(' · ') + '</div>'
+            : '';
+        renderAi('Answer', esc(r.answer)
+            + `<div class="small ai-meta">Model ${esc(r.model)} · ${esc(r.turns)} model turn(s) · ${(r.ms / 1000).toFixed(1)} s</div>`
+            + (steps ? `<div class="small ai-meta">How it found this:</div><ol class="ai-steps small">${steps}</ol>` : '')
+            + sources);
+        log(`🤖 AI answered in ${(r.ms / 1000).toFixed(1)} s using ${r.steps.length} lookup(s)`);
+    } catch (e) {
+        aiError(e);
+    } finally {
+        aiBusy = false; btn.disabled = false; btn.textContent = 'Ask';
+    }
+}
+
+async function explainPayment(id) {
+    if (aiBusy) return;
+    aiBusy = true;
+    document.getElementById('ai-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    renderAi(`⏳ Explaining payment #${id}…`, '');
+    try {
+        const r = await api('GET', '/api/ai/explain/' + encodeURIComponent(id));
+        renderAi(`Payment #${r.paymentId} explained`, esc(r.explanation)
+            + `<div class="small ai-meta">Model ${esc(r.model)} ${r.fineTuned
+                ? '<span class="badge badge-admin">fine-tuned</span>'
+                : '(few-shot; install the fine-tuned upi-explainer to compare)'} · ${(r.ms / 1000).toFixed(1)} s</div>`);
+    } catch (e) {
+        aiError(e);
+    } finally {
+        aiBusy = false;
+    }
+}
+
+document.addEventListener('click', ev => {
+    const b = ev.target.closest('.explain-btn');
+    if (b) explainPayment(b.dataset.id);
+});
+document.addEventListener('keydown', ev => {
+    if (ev.target.id === 'ai-question' && ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); askAi(); }
+});
 
 // ---------------------------------------------------------------- actions
 function setStatus(kind, html, next) {

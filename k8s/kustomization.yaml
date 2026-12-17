@@ -7,7 +7,8 @@
 #
 #   gateway (NGINX, LoadBalancer :8090) ─┬─► payment-service   ×2..4  (HPA on CPU)
 #                                        ├─► mesh-simulator    ×1
-#                                        └─► notification-service ×2
+#                                        ├─► notification-service ×2
+#                                        └─► ai-assistant ×1  (models: Ollama on the host)
 #   settlement-worker ×1..4 (HPA on CPU) ◄── RabbitMQ ◄── payment-service
 #   postgres (StatefulSet + volume) · redis · rabbitmq (StatefulSet + volume)
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -29,6 +30,7 @@ resources:
   - settlement-worker.yaml
   - mesh-simulator.yaml
   - notification-service.yaml
+  - ai-assistant.yaml
   - gateway.yaml
   - ../gateway          # ConfigMap gateway-nginx from gateway/nginx.conf.template
 
@@ -40,4 +42,6 @@ images:
   - name: upimesh/mesh-simulator
     newTag: local
   - name: upimesh/notification-service
+    newTag: local
+  - name: upimesh/ai-assistant
     newTag: local

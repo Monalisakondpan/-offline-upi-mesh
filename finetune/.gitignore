@@ -1,0 +1,5 @@
+.venv/
+runs/
+*.gguf
+report.json
+data/

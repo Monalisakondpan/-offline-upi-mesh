@@ -1,0 +1,82 @@
+# ai-assistant: RAG + tool-using agent + payment explainer (Python, FastAPI).
+# The language models are NOT in the cluster: they run in Ollama on the host
+# (host.docker.internal on Docker Desktop). Without Ollama the pod still becomes
+# ready: keyword search works and AI answers return a clear 503.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-assistant
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: ai-assistant }
+  template:
+    metadata:
+      labels: { app: ai-assistant }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: ai-assistant
+          image: upimesh/ai-assistant
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: app-config }     # REDIS_HOST/PORT, BANK_URL (the gateway)
+          env:
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: JWT_SECRET } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: upimesh-secrets, key: DB_PASSWORD } }
+            - name: DB_DSN                            # $(VAR) expands variables defined above
+              value: postgresql://upimesh:$(DB_PASSWORD)@postgres:5432/upimesh
+            - name: OLLAMA_URL
+              value: http://host.docker.internal:11434
+            - { name: CHAT_MODEL, value: "qwen2.5:3b" }
+            - { name: EMBED_MODEL, value: nomic-embed-text }
+            - { name: EXPLAIN_MODEL, value: upi-explainer }
+            - { name: AI_PER_MINUTE, value: "10" }
+          ports:
+            - { containerPort: 8080, name: http }
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 3
+            failureThreshold: 20
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          # Ready = the database is connected (the doc index lives there).
+          readinessProbe:
+            httpGet: { path: /api/ai/health, port: http }
+            periodSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop: { sleep: { seconds: 5 } }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: "1", memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-assistant
+spec:
+  selector: { app: ai-assistant }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

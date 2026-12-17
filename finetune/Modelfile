@@ -1,0 +1,14 @@
+# Ollama model definition for the fine-tuned explainer.
+#   ollama create upi-explainer -f finetune/Modelfile
+# The GGUF file comes from finetune/finetune_colab.ipynb (Qwen2.5-0.5B-Instruct + LoRA, merged, 8-bit).
+FROM ./upi-explainer-q8_0.gguf
+
+# Qwen's ChatML format, the one it was fine-tuned with.
+TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ end }}<|im_start|>assistant
+"""
+PARAMETER stop "<|im_end|>"
+PARAMETER stop "<|endoftext|>"
+PARAMETER temperature 0
+PARAMETER num_ctx 2048

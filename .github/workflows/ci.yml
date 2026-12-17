@@ -1,8 +1,10 @@
 # CI/CD pipeline. Runs on every push and pull request.
 #
-#   test (×3 services) ──► images (×3) ──► (main only) push to ghcr.io + Trivy scan
-#        ├───────────────► full-stack smoke + load test (docker compose + gateway + k6)
-#        └───────────────► Kubernetes: deploy to a throwaway kind cluster, end-to-end payment
+#   test (×3 Java services) ─┐
+#   test-ai (Python: RAG,     ├─► images (×4) ──► (main only) push to ghcr.io + Trivy scan
+#     agent, MCP, pgvector)  ─┤
+#   finetune-smoke            ├─► full-stack smoke + load test (docker compose + gateway + k6)
+#     (training pipeline)     └─► Kubernetes: deploy to a throwaway kind cluster, end-to-end payment
 #
 # Free on public repositories. No secrets needed: GITHUB_TOKEN can push to
 # this repository's own GitHub Container Registry namespace.
@@ -68,9 +70,60 @@ jobs:
               print(f"### {sys.argv[2]}: line coverage {c / (c + m):.1%}")
           PY
 
+  test-ai:
+    name: Test ai-assistant (Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/ai-assistant
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: services/ai-assistant/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      # Unit + API + MCP tests with scripted models; RAG tests on a real pgvector
+      # (Testcontainers). Fails below 80% line coverage.
+      - name: pytest
+        run: python -m pytest -q --cov=upi_ai --cov-report=term-missing:skip-covered --cov-fail-under=80
+      - name: Coverage summary
+        if: always()
+        run: |
+          python -m coverage report --format=total 2>/dev/null \
+            | xargs -I{} echo "### ai-assistant: line coverage {}%" >> "$GITHUB_STEP_SUMMARY" || true
+
+  finetune-smoke:
+    name: Fine-tuning pipeline smoke test (CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: finetune/requirements.txt
+      - name: Install CPU PyTorch + transformers + peft
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r finetune/requirements.txt
+      # The real run is on a Colab GPU (finetune/finetune_colab.ipynb). Here a tiny random
+      # model goes through the same code: data -> base eval -> LoRA training -> eval -> merge.
+      - name: Dataset + 4 training steps on a tiny model
+        run: |
+          python finetune/generate_dataset.py --train 64 --eval 8
+          python finetune/train.py --model trl-internal-testing/tiny-Qwen2ForCausalLM-2.5 --no-4bit \
+            --max-steps 4 --batch 4 --eval-limit 4 --out runs/smoke
+          test -f runs/smoke/adapter/adapter_config.json
+          test -f runs/smoke/merged/config.json
+          python -c "import json; r=json.load(open('runs/smoke/report.json')); print(r['training'])"
+
   image:
     name: Image ${{ matrix.service }}
-    needs: test
+    needs: [test, test-ai]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -80,6 +133,7 @@ jobs:
           - { service: payment-service,      context: . }
           - { service: mesh-simulator,       context: services/mesh-simulator }
           - { service: notification-service, context: services/notification-service }
+          - { service: ai-assistant,         context: ., file: services/ai-assistant/Dockerfile }
     permissions:
       contents: read
       packages: write          # push to ghcr.io
@@ -105,7 +159,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
-          file: Dockerfile
+          file: ${{ matrix.file || 'Dockerfile' }}
           load: true
           push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -131,7 +185,7 @@ jobs:
 
   smoke:
     name: Full stack smoke + load test
-    needs: test
+    needs: [test, test-ai]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -142,7 +196,7 @@ jobs:
       GATEWAY_RPS: "2000"
     steps:
       - uses: actions/checkout@v7
-      - name: Start everything (gateway, 2× payment-service, worker, mesh-simulator, 2× notification-service)
+      - name: Start everything (gateway, 2× payment-service, worker, mesh-simulator, 2× notification-service, ai-assistant)
         run: docker compose --profile app up -d --build --wait --wait-timeout 400
       - name: Health, login, routing and load balancing through the gateway
         run: |
@@ -170,6 +224,21 @@ jobs:
           for _ in $(seq 1 20); do curl -fsS -D - -o /dev/null localhost:8080/api/server-key | grep -i x-served-by; done \
             | sort -u | tee replicas.txt
           test "$(wc -l < replicas.txt)" -ge 2
+      - name: AI service through the gateway (no LLM on the runner)
+        run: |
+          set -e
+          TOKEN=$(curl -fsS -H 'Content-Type: application/json' \
+               -d '{"username":"alice","password":"demo1234"}' localhost:8080/api/auth/login | jq -r .accessToken)
+          curl -fsS localhost:8080/api/ai/health | tee ai-health.json
+          jq -e '.database == true and .ollama == false and .index.chunks > 20' ai-health.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/api/ai/docs/search?q=pin)" = 401
+          # Without embeddings, RAG falls back to PostgreSQL full-text search
+          curl -fsS -G -H "Authorization: Bearer $TOKEN" localhost:8080/api/ai/docs/search \
+               --data-urlencode "q=insufficient_funds" | tee search.json
+          jq -e '.mode == "keyword" and .results[0].source == "payment-rules.md"' search.json
+          # The agent needs a model: a clear 503, not a hang or a 500
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+               -H 'Content-Type: application/json' -d '{"message":"hi"}' localhost:8080/api/ai/chat)" = 503
       - name: k6 load test through the gateway (20 encrypted payments/s for 30 s)
         run: |
           mkdir -p k6-out && chmod 777 k6-out
@@ -193,7 +262,7 @@ jobs:
 
   kubernetes:
     name: Kubernetes (kind) deploy + end-to-end
-    needs: test
+    needs: [test, test-ai]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -226,6 +295,7 @@ jobs:
             [ "$S" = SETTLED ] && break; sleep 1
           done
           echo "transaction $TX: $S"; test "$S" = SETTLED
+          curl -fsS $G/api/ai/health | jq -e '.database == true'
       - name: Autoscalers are wired up
         run: |
           kubectl -n upimesh get hpa

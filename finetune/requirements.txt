@@ -1,0 +1,5 @@
+# Fine-tuning dependencies (PyTorch itself is installed separately: CUDA build on Colab,
+# CPU build for the smoke test). bitsandbytes is only needed for 4-bit QLoRA on a GPU.
+transformers>=4.57,<6
+peft>=0.17,<1
+accelerate>=1.10,<2

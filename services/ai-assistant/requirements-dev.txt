@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest==9.2.0
+pytest-cov==7.1.0
+fakeredis==2.41.0
+testcontainers[postgres]==4.15.0

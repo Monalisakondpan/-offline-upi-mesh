@@ -2,6 +2,7 @@
 #
 #   /api/mesh/**, /api/demo/**  ─► mesh-simulator        (1 replica: holds the simulated phones)
 #   /ws                         ─► notification-service  (WebSocket upgrade, long-lived)
+#   /api/ai/**                  ─► ai-assistant          (RAG + agent on local LLMs: slow, strictly limited)
 #   everything else             ─► payment-service       (2+ replicas, least connections)
 #
 # The same template runs in Docker Compose and in Kubernetes. On start the nginx
@@ -43,6 +44,7 @@ http {
     # --- Gateway rate limits, per client IP (the services add per-user limits behind this)
     limit_req_zone $binary_remote_addr zone=per_ip:10m   rate=${GATEWAY_RPS}r/s;
     limit_req_zone $binary_remote_addr zone=send_ip:10m  rate=30r/m;
+    limit_req_zone $binary_remote_addr zone=ai_ip:10m    rate=30r/m;   # each answer costs seconds of CPU
     limit_req_status 429;
     limit_conn_zone $binary_remote_addr zone=conn_ip:10m;
 
@@ -60,6 +62,12 @@ http {
     upstream mesh_simulator {
         zone mesh_simulator 64k;
         server mesh-simulator${SVC_SUFFIX}:8080 resolve;
+        keepalive 8;
+    }
+    upstream ai_assistant {
+        zone ai_assistant 64k;
+        least_conn;                       # answers take seconds: send new ones to the least busy replica
+        server ai-assistant${SVC_SUFFIX}:8080 resolve;
         keepalive 8;
     }
     upstream notification_service {
@@ -130,6 +138,14 @@ http {
         location = /api/bridge/ingest {
             proxy_next_upstream off;
             proxy_pass http://payment_service;
+        }
+
+        # AI: a local model can take a minute to answer on a laptop CPU.
+        location /api/ai/ {
+            limit_req zone=ai_ip burst=10 nodelay;
+            proxy_next_upstream off;      # never ask the model twice for one question
+            proxy_read_timeout 180s;
+            proxy_pass http://ai_assistant;
         }
 
         location / {

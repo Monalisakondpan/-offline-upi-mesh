@@ -28,6 +28,12 @@ push / PR
 | **image** | Each service packages with the same `Dockerfile`. On `main` the images are published as `ghcr.io/<owner>/offline-upi-mesh/<service>:latest` and `:<git-sha>`. |
 | **smoke** | The *assembled system* works through the gateway: routing, auth in every service, load balancing, and payments settling under load. |
 | **kubernetes** | The manifests are valid and actually run: the whole system comes up on a real Kubernetes cluster and settles a payment. |
+| **test-ai** | The Python ai-assistant: 52 tests (agent loop with a scripted model, the user-token security rules, API, MCP server with a real MCP client, RAG on a real pgvector via Testcontainers), coverage gate 80% (currently 92%). |
+| **finetune-smoke** | The fine-tuning code still works: dataset, scoring, LoRA training, evaluation and merge run with a tiny random model on CPU. The real training runs on a Colab GPU. |
+
+The smoke stage also checks the AI service without any model on the runner: health
+reports `ollama: false`, document search falls back to keyword mode and still finds the
+right page, and a chat request gets a clean `503 model_unavailable` instead of hanging.
 
 Docker layer caching (`type=gha`) and the Maven cache keep repeat runs fast.
 `concurrency` cancels an older run when you push again to the same branch.

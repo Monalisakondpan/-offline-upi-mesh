@@ -47,6 +47,12 @@ Whichever is not running shows as DOWN on /targets, which is expected.
 | `upi_outbox_unpublished`, `upi_outbox_given_up` | accepted payments RabbitMQ has not confirmed / given up after 5 sends |
 | `upi_reconciliation_mismatches`, `upi_reconciliation_last_run_seconds` | ledger check result and when it last ran |
 | `rabbitmq_detailed_queue_messages{queue}` | from RabbitMQ: settlement queue and dead-letter queue depth |
+| `upi_ai_requests_total{endpoint,outcome}` | *ai-assistant:* AI questions, explanations and searches, by outcome (`ok`, `model_unavailable`) |
+| `upi_ai_tool_calls_total{tool,caller,outcome}` | *ai-assistant:* tool calls by the agent or the MCP server (`ok`, `error`, `refused`) |
+| `upi_ai_llm_seconds_bucket{kind,model}` | *ai-assistant:* time spent in the local model (chat or embedding) |
+| `upi_ai_llm_generated_tokens_total{model}`, `upi_ai_llm_errors_total` | *ai-assistant:* tokens generated, failed model calls |
+| `upi_ai_rag_searches_total{mode}` | *ai-assistant:* document searches, `hybrid` or `keyword` (embeddings unavailable) |
+| `upi_ai_rate_limited_total` | *ai-assistant:* questions refused by the per-user limit |
 
 Tags only take values from small fixed sets (outcome codes, never user IDs or
 packet hashes). Each tag value creates a time series, so unbounded tags would

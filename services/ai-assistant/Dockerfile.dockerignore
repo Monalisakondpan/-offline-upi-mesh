@@ -1,0 +1,7 @@
+# Used instead of the root .dockerignore when building services/ai-assistant/Dockerfile.
+*
+!services/ai-assistant/requirements.txt
+!services/ai-assistant/upi_ai/**
+!docs/**
+!README.md
+**/__pycache__
