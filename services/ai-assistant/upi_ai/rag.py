@@ -135,15 +135,19 @@ CREATE TABLE IF NOT EXISTS ai.doc_chunks (
     content      text NOT NULL,
     content_hash text NOT NULL UNIQUE,
     embedding    vector({EMBED_DIMS}),
-    tsv          tsvector GENERATED ALWAYS AS
-                 (to_tsvector('english', heading || ' ' || replace(content, '_', ' '))) STORED,
     indexed_at   timestamptz NOT NULL DEFAULT now()
 );
 -- Approximate nearest neighbour search on cosine distance.
 CREATE INDEX IF NOT EXISTS doc_chunks_embedding_hnsw
     ON ai.doc_chunks USING hnsw (embedding vector_cosine_ops);
--- Full-text search.
-CREATE INDEX IF NOT EXISTS doc_chunks_tsv_gin ON ai.doc_chunks USING gin (tsv);
+-- Full-text search. Words in the section heading weigh more (A) than words in the body (B);
+-- '_' becomes a space so codes like insufficient_funds match "insufficient funds".
+-- (v1 had an unweighted column "tsv": replaced here, so old databases migrate on start-up.)
+ALTER TABLE ai.doc_chunks DROP COLUMN IF EXISTS tsv;
+ALTER TABLE ai.doc_chunks ADD COLUMN IF NOT EXISTS fts tsvector GENERATED ALWAYS AS (
+    setweight(to_tsvector('english', replace(heading, '_', ' ')), 'A') ||
+    setweight(to_tsvector('english', replace(content, '_', ' ')), 'B')) STORED;
+CREATE INDEX IF NOT EXISTS doc_chunks_fts_gin ON ai.doc_chunks USING gin (fts);
 """
 
 _LOCK_ID = 774411  # advisory lock: one replica migrates / syncs at a time
@@ -270,11 +274,16 @@ class DocStore:
         words = re.findall(r"[A-Za-z0-9]{2,}", query.replace("_", " "))
         if not words:
             return []
-        tsquery = " or ".join(words)
+        any_word = " or ".join(words)
+        # Rank: weighted (heading > body), normalised by length (flag 1) so a long section
+        # does not win by size alone, plus a bonus where the words appear as a phrase.
         with self.pool.connection() as conn:
             return [r[0] for r in conn.execute(
-                "SELECT id FROM ai.doc_chunks, websearch_to_tsquery('english', %s) q "
-                "WHERE tsv @@ q ORDER BY ts_rank_cd(tsv, q) DESC LIMIT %s", (tsquery, limit))]
+                "SELECT id FROM ai.doc_chunks, websearch_to_tsquery('english', %s) q, "
+                "     phraseto_tsquery('english', %s) ph "
+                "WHERE fts @@ q "
+                "ORDER BY ts_rank(fts, q, 1) + CASE WHEN fts @@ ph THEN 2 * ts_rank(fts, ph, 1) ELSE 0 END DESC "
+                "LIMIT %s", (any_word, " ".join(words), limit))]
 
 
 def _vec(v: list[float]) -> Vector:

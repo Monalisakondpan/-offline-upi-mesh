@@ -93,8 +93,38 @@ def test_schema_has_vector_and_fulltext_indexes(store, pg_dsn):
         idx = {r[0]: r[1] for r in c.execute(
             "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'ai'")}
     assert "hnsw" in idx["doc_chunks_embedding_hnsw"] and "vector_cosine_ops" in idx["doc_chunks_embedding_hnsw"]
-    assert "gin" in idx["doc_chunks_tsv_gin"]
+    assert "gin" in idx["doc_chunks_fts_gin"]
 
 
 def test_empty_query_returns_nothing(store):
     assert store.search("   ") == ([], "keyword")
+
+
+def test_keyword_ranking_prefers_the_defining_section_over_long_mentions(store, fake_ollama):
+    """Without embeddings: the section titled with the term beats a long one that mentions it often."""
+    fake_ollama.embed_down = True
+    long_mentions = " ".join(["A run had insufficient funds here and funds there."] * 12 + ["Other text."] * 40)
+    store.sync([Chunk("notes.md", "Load test diary", long_mentions),
+                Chunk("rules.md", "Why was my payment rejected? insufficient_funds",
+                      "insufficient_funds: the balance was lower than the amount.")])
+    hits, mode = store.search("insufficient_funds", k=2)
+    assert mode == "keyword" and hits[0].source == "rules.md"
+
+
+def test_v1_schema_is_migrated(pg_dsn, fake_ollama):
+    """A database created by v1 (unweighted 'tsv' column) gets the new 'fts' column on start-up."""
+    with psycopg.connect(pg_dsn, autocommit=True) as c:
+        c.execute("DROP TABLE IF EXISTS ai.doc_chunks")
+        c.execute("CREATE TABLE ai.doc_chunks (id bigserial PRIMARY KEY, source text NOT NULL, heading text NOT NULL,"
+                  " content text NOT NULL, content_hash text NOT NULL UNIQUE, embedding vector(768),"
+                  " tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', heading || ' ' || content)) STORED,"
+                  " indexed_at timestamptz NOT NULL DEFAULT now())")
+    s = DocStore(pg_dsn, fake_ollama.client(), "nomic-embed-text")
+    s.open()
+    try:
+        with psycopg.connect(pg_dsn) as c:
+            cols = {r[0] for r in c.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema='ai' AND table_name='doc_chunks'")}
+        assert "fts" in cols and "tsv" not in cols
+    finally:
+        s.close()

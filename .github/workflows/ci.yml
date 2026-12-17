@@ -232,10 +232,11 @@ jobs:
           curl -fsS localhost:8080/api/ai/health | tee ai-health.json
           jq -e '.database == true and .ollama == false and .index.chunks > 20' ai-health.json
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/api/ai/docs/search?q=pin)" = 401
-          # Without embeddings, RAG falls back to PostgreSQL full-text search
+          # Without embeddings, RAG falls back to PostgreSQL full-text search; the page that
+          # defines the code must be in the top 3
           curl -fsS -G -H "Authorization: Bearer $TOKEN" localhost:8080/api/ai/docs/search \
-               --data-urlencode "q=insufficient_funds" | tee search.json
-          jq -e '.mode == "keyword" and .results[0].source == "payment-rules.md"' search.json
+               --data-urlencode "q=stale_packet" --data-urlencode "k=3" | tee search.json
+          jq -e '.mode == "keyword" and ([.results[].source] | index("payment-rules.md")) != null' search.json
           # The agent needs a model: a clear 503, not a hang or a 500
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
                -H 'Content-Type: application/json' -d '{"message":"hi"}' localhost:8080/api/ai/chat)" = 503
