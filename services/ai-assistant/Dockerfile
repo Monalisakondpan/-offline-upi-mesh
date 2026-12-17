@@ -1,7 +1,7 @@
 # ai-assistant image. Build from the REPOSITORY ROOT so the docs can be baked in:
 #   docker build -f services/ai-assistant/Dockerfile -t upimesh/ai-assistant:local .
 # (services/ai-assistant/Dockerfile.dockerignore limits what is sent to the builder.)
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
