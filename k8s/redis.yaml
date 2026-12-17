@@ -22,7 +22,7 @@ spec:
     spec:
       containers:
         - name: redis
-          image: redis:7.4-alpine
+          image: redis:8.12-alpine
           args: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
           ports: [{ containerPort: 6379, name: redis }]
           readinessProbe:
