@@ -195,7 +195,11 @@ Both models were scored on the same 120 held-out payments:
 | Concise (2-3 sentences) | 0.48 | **1.00** |
 | **Mean score** | **0.48** | **1.00** |
 
-The fine-tuned model also answered faster (96 s against 119 s for all 120). A perfect score
+The fine-tuned model also answered faster (96 s against 119 s for all 120). The 8-bit GGUF
+installed in Ollama keeps the score: re-scored on a laptop CPU it got 1.00 on the same 120
+payments, about 1.1 s per answer, and **Explain** in the dashboard now reports
+`"model": "upi-explainer", "fineTuned": true` (1.4 s for a warm call, against about 6.5 s
+for the few-shot qwen2.5 3B fallback). A perfect score
 needs a caveat: the held-out payments are new payments (other users, amounts and ids) but they
 come from the same 17 situations and answer style as the training set, so this measures how
 well the model learned the house format and rules, not how it copes with wording it has never
