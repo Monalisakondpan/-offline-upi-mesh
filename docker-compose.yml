@@ -44,7 +44,7 @@ services:
   # Redis: idempotency claims, rate-limit buckets, revoked JWTs, and the
   # account cache. Port 6380 on the host keeps it clear of other local Redis.
   redis:
-    image: redis:7.4-alpine
+    image: redis:8.12-alpine
     container_name: upimesh-redis
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
     ports:
