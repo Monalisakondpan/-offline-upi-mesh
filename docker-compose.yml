@@ -61,7 +61,7 @@ services:
   # Message broker: accepted payments wait here for a settlement worker.
   # Management UI: http://localhost:15673 (upimesh / upimesh)
   rabbitmq:
-    image: rabbitmq:4.1-management-alpine
+    image: rabbitmq:4.2-management-alpine
     container_name: upimesh-rabbitmq
     hostname: upimesh-rabbitmq      # RabbitMQ keeps its data per node name
     environment:
