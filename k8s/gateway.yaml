@@ -7,6 +7,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: gateway
+  namespace: upimesh
 spec:
   type: LoadBalancer
   selector: { app: gateway }
@@ -17,6 +18,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: gateway
+  namespace: upimesh
 spec:
   replicas: 2
   strategy:
@@ -30,13 +32,15 @@ spec:
     spec:
       securityContext:
         runAsNonRoot: true
-        runAsUser: 101                # nginx-unprivileged's user
+        runAsUser: 10101              # any non-root id works: nginx only writes to /tmp
+        runAsGroup: 10101
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: nginx
           image: nginxinc/nginx-unprivileged:1.31-alpine
+          args: ["nginx", "-c", "/tmp/nginx.conf", "-g", "daemon off;"]
           env:
-            - { name: NGINX_ENVSUBST_OUTPUT_DIR, value: /etc/nginx }
+            - { name: NGINX_ENVSUBST_OUTPUT_DIR, value: /tmp }   # root filesystem is read-only
             - { name: DNS_RESOLVER, value: kube-dns.kube-system.svc.cluster.local }
             - { name: SVC_SUFFIX, value: .upimesh.svc.cluster.local }
             - { name: GATEWAY_RPS, value: "100" }
@@ -49,9 +53,10 @@ spec:
             periodSeconds: 10
           resources:
             requests: { cpu: 50m, memory: 32Mi }
-            limits: { memory: 64Mi }
+            limits: { cpu: 500m, memory: 64Mi }
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: config, mountPath: /etc/nginx/templates, readOnly: true }
@@ -68,6 +73,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: gateway
+  namespace: upimesh
 spec:
   minAvailable: 1
   selector:

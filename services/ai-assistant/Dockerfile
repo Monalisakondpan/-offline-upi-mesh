@@ -9,7 +9,10 @@ RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --no-create-home
 WORKDIR /app
 
 COPY services/ai-assistant/requirements.txt .
-RUN pip install -r requirements.txt
+# Install the app's pinned libraries, then remove the installers: pip and setuptools
+# are not needed to run the service, and pip's bundled copy of setuptools code is
+# what the image scanner flagged.
+RUN pip install -r requirements.txt && pip uninstall -y pip setuptools
 
 COPY services/ai-assistant/upi_ai ./upi_ai
 # The RAG knowledge base: the project's own documentation.

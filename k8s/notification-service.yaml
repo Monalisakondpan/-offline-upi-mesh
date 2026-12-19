@@ -4,6 +4,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: notification-service
+  namespace: upimesh
 spec:
   replicas: 2
   revisionHistoryLimit: 3
@@ -23,6 +24,8 @@ spec:
       terminationGracePeriodSeconds: 40
       securityContext:
         runAsNonRoot: true          # the image runs as uid 10001
+        runAsUser: 10001
+        runAsGroup: 10001
         fsGroup: 10001              # mounted Secrets are readable by the app's group
         seccompProfile: { type: RuntimeDefault }
       # Spread replicas over nodes when there are several (one node on Docker Desktop).
@@ -33,7 +36,7 @@ spec:
           labelSelector: { matchLabels: { app: notification-service } }
       containers:
         - name: notification-service
-          image: upimesh/notification-service
+          image: upimesh/notification-service:local
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef: { name: app-config }
@@ -70,12 +73,19 @@ spec:
             limits: { cpu: "1", memory: 384Mi }
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true   # only /tmp (and the keys) are mounted
             capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }      # Tomcat's work files
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: notification-service
+  namespace: upimesh
 spec:
   selector: { app: notification-service }
   ports:
@@ -87,6 +97,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: notification-service
+  namespace: upimesh
 spec:
   minAvailable: 1
   selector:

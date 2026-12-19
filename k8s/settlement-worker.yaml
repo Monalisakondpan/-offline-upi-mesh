@@ -5,6 +5,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: settlement-worker
+  namespace: upimesh
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -24,6 +25,8 @@ spec:
       terminationGracePeriodSeconds: 40
       securityContext:
         runAsNonRoot: true          # the image runs as uid 10001
+        runAsUser: 10001
+        runAsGroup: 10001
         fsGroup: 10001              # mounted Secrets are readable by the app's group
         seccompProfile: { type: RuntimeDefault }
       # Spread replicas over nodes when there are several (one node on Docker Desktop).
@@ -34,7 +37,7 @@ spec:
           labelSelector: { matchLabels: { app: settlement-worker } }
       containers:
         - name: settlement-worker
-          image: upimesh/payment-service
+          image: upimesh/payment-service:local
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef: { name: app-config }
@@ -74,10 +77,14 @@ spec:
             limits: { cpu: "1", memory: 640Mi }
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true   # only /tmp (and the keys) are mounted
             capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: bank-keys, mountPath: /app/keys, readOnly: true }
+            - { name: tmp, mountPath: /tmp }      # Tomcat's work files
       volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
         # The bank's RSA keypair, identical in every replica (k8s/deploy.sh creates it)
         - name: bank-keys
           secret:
@@ -89,6 +96,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: settlement-worker
+  namespace: upimesh
 spec:
   minAvailable: 1
   selector:
@@ -100,6 +108,7 @@ apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
   name: settlement-worker
+  namespace: upimesh
 spec:
   scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: settlement-worker }
   minReplicas: 1

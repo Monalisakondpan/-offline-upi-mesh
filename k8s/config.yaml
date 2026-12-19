@@ -4,6 +4,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: app-config
+  namespace: upimesh
 data:
   DB_URL: jdbc:postgresql://postgres:5432/upimesh
   DB_USER: upimesh

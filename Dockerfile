@@ -24,9 +24,11 @@ RUN --mount=type=cache,target=/root/.m2 \
 # --------------------------------------------------------------- 2. runtime
 FROM eclipse-temurin:21-jre-alpine
 
+# Security fixes published since the base image was built (BusyBox, OpenSSL, ...).
 # Fixed numeric ids: Kubernetes can then check "not root" (runAsNonRoot) and
 # give this group read access to mounted Secrets (fsGroup: 10001).
-RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app \
+RUN apk upgrade --no-cache \
+ && addgroup -S -g 10001 app && adduser -S -u 10001 -G app app \
  && mkdir -p /app/keys && chown app:app /app/keys
 WORKDIR /app
 
@@ -41,9 +43,9 @@ USER 10001:10001
 
 # Size the heap from the container's memory limit; exit (and get restarted)
 # instead of limping on after running out of memory.
+# (The bank's RSA keys live in /app/keys: set in application-docker.properties.)
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError" \
-    SPRING_PROFILES_ACTIVE=docker \
-    KEY_DIR=/app/keys
+    SPRING_PROFILES_ACTIVE=docker
 
 # 8080: HTTP. 9081: health checks and metrics (internal only).
 EXPOSE 8080 9081

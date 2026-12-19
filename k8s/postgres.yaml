@@ -4,6 +4,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: postgres
+  namespace: upimesh
 spec:
   selector: { app: postgres }
   ports: [{ name: postgres, port: 5432 }]
@@ -13,6 +14,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: postgres
+  namespace: upimesh
 spec:
   serviceName: postgres
   replicas: 1
@@ -22,6 +24,12 @@ spec:
     metadata:
       labels: { app: postgres }
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999             # the image's own user
+        runAsGroup: 999
+        fsGroup: 999               # the data volume is writable by it
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: postgres
           image: pgvector/pgvector:pg17
@@ -37,9 +45,20 @@ spec:
             periodSeconds: 5
           resources:
             requests: { cpu: 100m, memory: 256Mi }
-            limits: { memory: 512Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: run, mountPath: /var/run/postgresql }   # socket and lock file
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data

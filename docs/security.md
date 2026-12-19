@@ -1,7 +1,8 @@
 # Security, rate limiting and caching
 
-This covers authentication, authorization, the UPI PIN, rate limiting and the Redis
-features. Every claim below is covered by a test in `src/test`.
+This covers authentication, authorization, the UPI PIN, rate limiting, the Redis
+features and vulnerability scanning. Every claim about the application's behaviour is
+covered by a test in `src/test`.
 
 ## Authentication: who are you?
 
@@ -117,6 +118,40 @@ balance row. `@Version` (optimistic locking) makes the second commit fail instea
 overwriting the first. The pipeline then **retries the settlement up to 4 times on fresh
 data**, with a small random delay so the retries don't collide again
 (`IdempotencyConcurrencyTest.concurrentPaymentsFromSameSenderAllSettle`).
+
+## Vulnerability scanning: libraries, images, Kubernetes
+
+**How it is found.** Every push to `main` builds the four images and scans them with
+[Trivy](https://trivy.dev) (CI job "image", High and Critical issues that have a fix). The
+results appear in the repository's **Security** tab. The same scan, plus secrets and
+misconfigurations across the whole repository, runs locally with Docker:
+
+```
+docker run --rm -v //var/run/docker.sock:/var/run/docker.sock ghcr.io/aquasecurity/trivy image --severity CRITICAL,HIGH --ignore-unfixed upimesh/payment-service:local
+docker run --rm -v "$PWD":/src ghcr.io/aquasecurity/trivy fs --scanners vuln,secret,misconfig /src
+```
+
+**Triage, 19 Dec 2026.** The Security tab showed 304 open alerts. They were about 40 distinct
+issues, repeated in each image and kept from older scans, and none of them in this project's
+own code. The image scan went from 112 High/Critical issues to 6 (the same 2 in each Java image):
+
+| Where | Issue | Fix |
+|---|---|---|
+| Alpine base image of the 3 Java services: BusyBox, SQLite, OpenSSL (19 per image) | Packages older than Alpine's patched versions | `apk upgrade` in the runtime stage of the `Dockerfile`, so each build takes the latest fixes |
+| Tomcat 10.1.55, Jackson 2.21.4, Netty 4.1.135, PostgreSQL driver 42.7.11, Log4j API 2.24.3, RabbitMQ client 5.25.0 (versions chosen by Spring Boot 3.5.16) | Known CVEs, Critical for Tomcat | Patch versions pinned in the three `pom.xml` files (same release lines: 10.1.63, 2.21.10, 4.1.142, 42.7.15, 2.25.6, 5.39.0). All 140 tests pass |
+| AI service image: pip's bundled copy of setuptools 70.3.0 | CVE-2025-47273 | pip and setuptools are removed after installing: only needed to build the image |
+| Kubernetes manifests | Writable root filesystem, Redis/PostgreSQL/RabbitMQ running as root with default Linux capabilities, no CPU limits, no explicit namespace or image tag | Every container now runs as a non-root user, with a read-only root filesystem (writable `emptyDir` only where needed), no privilege escalation, all capabilities dropped, the default seccomp profile, a CPU limit, and an explicit namespace and image tag. Verified on Docker Desktop Kubernetes: all pods ready, a payment settles, reconciliation clean |
+| `Dockerfile` `ENV KEY_DIR` | Flagged as a secret (by Trivy and Docker's build check) | It is only a folder name; moved to `application-docker.properties` |
+
+**What is left, and why it is accepted:**
+
+| Finding | Why it stays |
+|---|---|
+| Spring Framework 6.2.19: CVE-2026-47884 (XsltView), CVE-2026-47890 (Server-Sent Events with view fragments), CVE-2026-59281 (form errors rendered as HTML) | Fixed only in Spring Framework 7 (Spring Boot 4), a major upgrade that was declined for now. None is reachable here: no `XsltView`, no Server-Sent Events (live updates use WebSocket), and `getFieldErrors()` only builds JSON error bodies, never HTML. Revisit when moving to Spring Boot 4 |
+| Kubernetes KSV-0020/0021: Redis, PostgreSQL and RabbitMQ run with uid/gid below 10000 | Their official images own their data files as uid 999 or 100; they still run as non-root |
+| Kubernetes KSV-0125: images from public registries | Enforcing an allow-list of registries is a cluster admission policy (Kyverno, Gatekeeper), not part of these manifests |
+| Kubernetes KSV-01010: "sensitive" ConfigMap | False positive: the keys it names are `REDIS_PORT`, `RABBITMQ_PORT` and a rate limit. Passwords are in Secrets |
+| `keys/server-private.pem` | The bank's private key, generated at first start on the developer's machine. Git-ignored and never committed; Kubernetes gets it as a Secret |
 
 ## Not done (on purpose, for a demo)
 

@@ -103,7 +103,7 @@ Open http://localhost:8090. Autoscaling, probes, and why each piece is there: [d
 docker compose up -d
 ```
 
-This starts PostgreSQL 17 on **localhost:5434**, Redis 7 on **localhost:6380** and RabbitMQ 4 on **localhost:5673**. Data is kept in Docker volumes, so
+This starts PostgreSQL 17 on **localhost:5434**, Redis 8 on **localhost:6380** and RabbitMQ 4 on **localhost:5673**. Data is kept in Docker volumes, so
 balances and transactions survive restarts. On first start of the app, Flyway creates
 the tables and seeds four demo accounts.
 
@@ -156,7 +156,7 @@ mvnw.cmd verify
 ```
 
 Runs payment-service's tests and the coverage gate (JaCoCo, at least 70% of lines). The other
-services: `mvnw.cmd -f services/mesh-simulator/pom.xml verify` and the same for `services/notification-service`. Most tests use H2 in PostgreSQL mode with the same Flyway migrations. With Docker running, Testcontainers also starts a **real PostgreSQL 17 and Redis 7** for the integration tests. The report is at `target/site/jacoco/index.html`.
+services: `mvnw.cmd -f services/mesh-simulator/pom.xml verify` and the same for `services/notification-service`. Most tests use H2 in PostgreSQL mode with the same Flyway migrations. With Docker running, Testcontainers also starts a **real PostgreSQL 17 and Redis 8** for the integration tests. The report is at `target/site/jacoco/index.html`.
 
 ---
 
@@ -382,7 +382,7 @@ offline-upi-mesh/
 ├── loadtest/payments.js                     k6: phones encrypt payments, bridges upload them
 ├── docs/system-design.md                    Architecture, service boundaries, scaling, failure modes
 ├── docs/kubernetes.md                       Deploying, probes, autoscaling, secrets
-├── docs/security.md                         Auth, roles, PIN, rate limiting, Redis, caching
+├── docs/security.md                         Auth, roles, PIN, rate limiting, caching, CVE scan
 ├── docs/queues-and-jobs.md                  RabbitMQ, outbox, dead letters, ShedLock jobs, WebSocket
 ├── docs/indexing.md                         Why each index exists + measured speed-ups
 ├── docs/monitoring.md                       Metrics, dashboard, alerts, health checks, JSON logs
@@ -507,7 +507,7 @@ Run all tests:
 mvnw.cmd test
 ```
 
-135 tests: 83 across the three Java services (payment-service 62, mesh-simulator 16, notification-service 5) and 52 in the Python ai-assistant (`cd services/ai-assistant && pytest`), plus a 7-scenario evaluation of the AI agent against the real model ([docs/ai.md](docs/ai.md)), a k6 load test ([docs/load-testing.md](docs/load-testing.md)) and a Kubernetes deploy in CI. `PostgresIntegrationTest`, `RedisIntegrationTest` and `RabbitIntegrationTest` run against real PostgreSQL 17, Redis 7 and RabbitMQ 4 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
+140 tests: 86 across the three Java services (payment-service 65, mesh-simulator 16, notification-service 5) and 54 in the Python ai-assistant (`cd services/ai-assistant && pytest`), plus a 7-scenario evaluation of the AI agent against the real model ([docs/ai.md](docs/ai.md)), a k6 load test ([docs/load-testing.md](docs/load-testing.md)) and a Kubernetes deploy in CI. `PostgresIntegrationTest`, `RedisIntegrationTest` and `RabbitIntegrationTest` run against real PostgreSQL 17, Redis 8 and RabbitMQ 4 containers via Testcontainers (skipped if Docker isn't running); the rest use H2 and in-memory stores. Every push runs them all on GitHub Actions ([docs/ci-cd.md](docs/ci-cd.md)). Highlights:
 
 - **`singlePacketDeliveredByThreeBridgesSettlesExactlyOnce`** — the headline test. Three threads, one packet, simultaneous delivery. Asserts exactly one `SETTLED`, two `DUPLICATE_DROPPED`, and that the sender's balance changed by exactly the amount once.
 - **`tamperedCiphertextIsRejected`** / **`tamperedPacketIsStoredAsFailed`** — flip a byte in the ciphertext; the result is `INVALID` and a `RECEIVED → FAILED` row with nothing from the packet stored.

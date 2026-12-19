@@ -6,6 +6,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: ai-assistant
+  namespace: upimesh
 spec:
   replicas: 1
   revisionHistoryLimit: 3
@@ -30,7 +31,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: ai-assistant
-          image: upimesh/ai-assistant
+          image: upimesh/ai-assistant:local
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef: { name: app-config }     # REDIS_HOST/PORT, BANK_URL (the gateway)
@@ -76,6 +77,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: ai-assistant
+  namespace: upimesh
 spec:
   selector: { app: ai-assistant }
   ports:

@@ -3,6 +3,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: rabbitmq
+  namespace: upimesh
 spec:
   selector: { app: rabbitmq }
   ports:
@@ -14,6 +15,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: rabbitmq
+  namespace: upimesh
 spec:
   serviceName: rabbitmq
   replicas: 1
@@ -24,6 +26,12 @@ spec:
       labels: { app: rabbitmq }
     spec:
       hostname: rabbitmq        # RabbitMQ stores data per node name: keep it fixed
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100             # the image's own user
+        runAsGroup: 101
+        fsGroup: 101               # the data volume is writable by it
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: rabbitmq
           image: rabbitmq:4.2-management-alpine
@@ -41,9 +49,17 @@ spec:
             timeoutSeconds: 10
           resources:
             requests: { cpu: 100m, memory: 256Mi }
-            limits: { memory: 512Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: data, mountPath: /var/lib/rabbitmq }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
   volumeClaimTemplates:
     - metadata:
         name: data
