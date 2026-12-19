@@ -42,7 +42,7 @@ class RedisIntegrationTest {
     @Container
     @ServiceConnection
     static final GenericContainer<?> REDIS =
-            new GenericContainer<>(DockerImageName.parse("redis:7.4-alpine")).withExposedPorts(6379);
+            new GenericContainer<>(DockerImageName.parse("redis:8.12-alpine")).withExposedPorts(6379);
 
     @Autowired private IdempotencyService idempotency;
     @Autowired private RateLimiter rateLimiter;

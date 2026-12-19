@@ -42,7 +42,7 @@ class RabbitEventsIntegrationTest {
 
     @Container
     @ServiceConnection
-    static final RabbitMQContainer RABBIT = new RabbitMQContainer("rabbitmq:4.1-management-alpine");
+    static final RabbitMQContainer RABBIT = new RabbitMQContainer("rabbitmq:4.2-management-alpine");
 
     @LocalServerPort private int port;
     @Autowired private RabbitTemplate rabbit;

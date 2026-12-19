@@ -96,7 +96,7 @@ add Alertmanager to route them to Slack or PagerDuty. Validate the rules with:
 
 ```bash
 docker run --rm --entrypoint promtool -v "$PWD/monitoring/prometheus:/etc/prometheus" \
-  prom/prometheus:v3.7.3 check config /etc/prometheus/prometheus.yml
+  prom/prometheus:v3.17.0 check config /etc/prometheus/prometheus.yml
 ```
 
 ## Health checks

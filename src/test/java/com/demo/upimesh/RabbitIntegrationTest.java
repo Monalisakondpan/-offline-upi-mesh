@@ -52,7 +52,7 @@ class RabbitIntegrationTest {
 
     @Container
     @ServiceConnection
-    static final RabbitMQContainer RABBIT = new RabbitMQContainer(DockerImageName.parse("rabbitmq:4.1-management-alpine"));
+    static final RabbitMQContainer RABBIT = new RabbitMQContainer(DockerImageName.parse("rabbitmq:4.2-management-alpine"));
 
     @Autowired private BridgeIngestionService bridge;
     @Autowired private DemoService demo;
