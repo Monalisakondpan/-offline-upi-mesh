@@ -220,7 +220,7 @@ services:
   # ------------------------------------------------------------- monitoring
   prometheus:
     profiles: ["monitoring"]
-    image: prom/prometheus:v3.7.3
+    image: prom/prometheus:v3.17.0
     container_name: upimesh-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
